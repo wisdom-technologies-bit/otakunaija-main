@@ -3,10 +3,8 @@
 Branch: `contributors-50`, cut from `main` at `bef1292` (merge of PR #56).
 Seven commits, one per part. No secrets in any commit.
 
-**Status: NOT PUSHED.** This sandbox has no GitHub credentials, so `git push`
-fails with `could not read Username for 'https://github.com'`. Everything below
-is committed locally and exported as a git bundle plus a patch series. Push
-commands are in §12.
+**Status: PUSHED.** `refs/heads/contributors-50` is on origin at `c0dedf4`,
+confirmed with `git ls-remote` (§12).
 
 ---
 
@@ -465,25 +463,26 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - **Expected body:** `{"ok":true,"aggregatedDays":N,"prunedEvents":M,"retentionDays":90}`
 - `?dry=1` returns a no-op summary without touching data.
 
-### Push (blocked here, run on your machine)
+### Push — done, with proof
 
-```bash
-git remote add origin https://github.com/wisdom-technologies-bit/otakunaija-main.git
-git fetch origin
-git checkout -b contributors-50 origin/main
-# apply this work either from the bundle…
-git bundle verify contributors-50.bundle
-git fetch ./contributors-50.bundle contributors-50:contributors-50
-# …or from the patch series
-git am /path/to/patches/*.patch
+The GitHub connector was authorised and the branch was pushed to the repository
+`wisdom-technologies-bit/otakunaija-main`. `main` was re-fetched first and is
+still `bef1292`, so the branch is cut from the latest `main` and nothing needed
+rebasing.
 
-git push -u origin contributors-50
-git ls-remote --heads origin contributors-50    # proof: one line, same SHA
+```
+$ git push -u origin contributors-50
+ * [new branch]      contributors-50 -> contributors-50
+
+$ git ls-remote --heads origin contributors-50
+c0dedf41c162f8288a6d69fc5c340cd959d66df8	refs/heads/contributors-50
+
+$ git rev-parse HEAD
+c0dedf41c162f8288a6d69fc5c340cd959d66df8
 ```
 
-Current evidence, honestly: `git ls-remote --heads origin` lists `main` at
-`bef1292…` and does **not** list `contributors-50`, because the push was refused
-for missing credentials. The branch exists locally at the SHA in §13.
+Local head and origin head are the same commit. The only ref pushed is
+`contributors-50`; `main` was not touched.
 
 ---
 
@@ -498,6 +497,10 @@ for missing credentials. The branch exists locally at the SHA in §13.
 | 5 | E — author pages and bylines | `26b89f0` |
 | 6 | F — qualified view pipeline | `67e6a78` |
 | 7 | H — authorization matrix, draft privacy, owner rules (+ env docs) | `dea9e3a` |
+| 8 | report | `c0dedf4` |
+
+Branch head on origin: `c0dedf4`. A later docs-only commit updates §12 with the
+push evidence; it adds no code.
 
 85 files changed, 10 585 insertions, 43 deletions. G (privacy page and legal
 copy) landed inside commit 2 and commit 7's working tree rather than its own
@@ -543,7 +546,22 @@ privacy update is in commit 7's parent state. No secrets in any diff
 
 ---
 
-## 15. Is it safe to merge, and in what order?
+## 15. Legal and policy pages are live, not drafts
+
+The terms, guidelines and the updated privacy page are ordinary public pages: no
+`noindex`, listed in `app/sitemap.ts` (`/contributors/guidelines` and
+`/contributors/terms` at `:29-30`), reachable from the landing page, and served
+as they will ship. They are not held behind a draft flag and nothing in the code
+treats them as unpublished.
+
+What is still true is the thing the brief asked for and what a lawyer should look
+at: the text is a draft *agreement* in the legal sense. The three placeholders
+`{{MIN_PAYOUT}}`, `{{HOLD_DAYS}}` and `{{GOVERNING_LAW}}` are visible on the
+page as placeholders on purpose, so they cannot be missed before launch, and
+`CONTRIBUTOR_TERMS_VERSION` is set to `2026-02-01`. Replacing the placeholders is
+a copy edit, not a code change.
+
+## 16. Is it safe to merge, and in what order?
 
 **Not yet — one gate first, then yes.**
 

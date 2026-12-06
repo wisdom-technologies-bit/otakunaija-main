@@ -1,0 +1,674 @@
+From 67e6a7858d883f3cd7426dae100a10d0f3c0ad42 Mon Sep 17 00:00:00 2001
+From: OtakuNaija Contributor Program <agent@otakunaija.local>
+Date: Sun, 6 Dec 2026 13:23:16 +0000
+Subject: [PATCH 6/8] feat(contributors): Part F qualified view pipeline
+
+Tiny beacon (one extra request, contributor posts only) fires after 10s of
+visible time plus one interaction. Server hashes a daily-rotating salt with IP
+and UA family, never stores either, and records a reason for every
+disqualification. Unique (post, day, visitor_hash) makes it idempotent and
+upgrades a disqualified visit if a later one qualifies. Nightly cron aggregates
+into post_daily_qualified_views and prunes raw events after 90 days.
+
+Existing trackPostView/post_views and trending are untouched.
+---
+ app/api/cron/contributor-views/route.test.ts |  67 +++++++++
+ app/api/cron/contributor-views/route.ts      |  54 +++++++
+ app/api/posts/[id]/view/route.ts             | 123 ++++++++++++++++
+ app/blog/[slug]/page.tsx                     |   4 +
+ components/blog/qualified-view-beacon.tsx    |  97 +++++++++++++
+ lib/contributors/view-events.ts              |  99 +++++++++++++
+ lib/contributors/view-quality.test.ts        | 144 +++++++++++++++++++
+ 7 files changed, 588 insertions(+)
+ create mode 100644 app/api/cron/contributor-views/route.test.ts
+ create mode 100644 app/api/cron/contributor-views/route.ts
+ create mode 100644 app/api/posts/[id]/view/route.ts
+ create mode 100644 components/blog/qualified-view-beacon.tsx
+ create mode 100644 lib/contributors/view-events.ts
+ create mode 100644 lib/contributors/view-quality.test.ts
+
+diff --git a/app/api/cron/contributor-views/route.test.ts b/app/api/cron/contributor-views/route.test.ts
+new file mode 100644
+index 0000000..8d22ec0
+--- /dev/null
++++ b/app/api/cron/contributor-views/route.test.ts
+@@ -0,0 +1,67 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
++import { NextRequest } from "next/server"
++import { GET, POST } from "./route"
++
++const mocks = vi.hoisted(() => ({
++  aggregate: vi.fn(),
++  prune: vi.fn(),
++}))
++
++vi.mock("@/lib/contributors/view-events", () => ({
++  aggregateDailyQualifiedViews: (...args: unknown[]) => mocks.aggregate(...args),
++  pruneRawViewEvents: (...args: unknown[]) => mocks.prune(...args),
++}))
++
++function request(path = "/api/cron/contributor-views", token: string | null = "test-secret") {
++  return new NextRequest(`https://otakunaija.name.ng${path}`, {
++    headers: token ? { authorization: `Bearer ${token}` } : {},
++  })
++}
++
++beforeEach(() => {
++  process.env.CRON_SECRET = "test-secret"
++  mocks.aggregate.mockReset().mockResolvedValue({ rows: 3 })
++  mocks.prune.mockReset().mockResolvedValue({ deleted: 12 })
++})
++
++afterEach(() => {
++  delete process.env.CRON_SECRET
++})
++
++describe("contributor view cron", () => {
++  it("rejects a request with no bearer token", async () => {
++    const response = await GET(request("/api/cron/contributor-views", null))
++    expect(response.status).toBe(401)
++    expect(mocks.aggregate).not.toHaveBeenCalled()
++  })
++
++  it("rejects a wrong token", async () => {
++    const response = await POST(request("/api/cron/contributor-views", "nope"))
++    expect(response.status).toBe(401)
++  })
++
++  it("does nothing on a dry run", async () => {
++    const response = await GET(request("/api/cron/contributor-views?dry=1"))
++    const body = await response.json()
++    expect(body).toMatchObject({ ok: true, dry: true, retentionDays: 90 })
++    expect(mocks.aggregate).not.toHaveBeenCalled()
++    expect(mocks.prune).not.toHaveBeenCalled()
++  })
++
++  it("aggregates then prunes", async () => {
++    const response = await GET(request())
++    const body = await response.json()
++    expect(body).toMatchObject({ ok: true, aggregatedDays: 3, prunedEvents: 12 })
++    expect(mocks.aggregate).toHaveBeenCalledTimes(1)
++    expect(mocks.prune).toHaveBeenCalledTimes(1)
++  })
++
++  it("reports a failure without leaking internals", async () => {
++    mocks.aggregate.mockRejectedValue(new Error("connect ECONNREFUSED 10.0.0.1:5432"))
++    const response = await POST(request())
++    const body = await response.json()
++    expect(response.status).toBe(500)
++    expect(body).toEqual({ ok: false, error: "Aggregation failed" })
++    expect(JSON.stringify(body)).not.toContain("ECONNREFUSED")
++  })
++})
+diff --git a/app/api/cron/contributor-views/route.ts b/app/api/cron/contributor-views/route.ts
+new file mode 100644
+index 0000000..86ee252
+--- /dev/null
++++ b/app/api/cron/contributor-views/route.ts
+@@ -0,0 +1,54 @@
++import { NextResponse } from "next/server"
++import { aggregateDailyQualifiedViews, pruneRawViewEvents } from "@/lib/contributors/view-events"
++import { VIEW_RAW_RETENTION_DAYS } from "@/lib/contributors/constants"
++
++export const runtime = "nodejs"
++export const dynamic = "force-dynamic"
++
++/**
++ * Nightly roll-up and prune for the qualified-view pipeline.
++ *
++ * Follows the site's existing cron convention: `Authorization: Bearer
++ * $CRON_SECRET` (see app/api/cron/push-drain). Runs in one request:
++ *   1. aggregate every raw event into post_daily_qualified_views (idempotent,
++ *      so a re-run or a missed day heals itself);
++ *   2. delete raw events older than the retention window.
++ *
++ * Safe to call more than once a day.
++ */
++
++function authorized(request: Request) {
++  const secret = process.env.CRON_SECRET
++  return Boolean(secret && request.headers.get("authorization") === `Bearer ${secret}`)
++}
++
++async function handle(request: Request) {
++  if (!authorized(request)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
++  const url = new URL(request.url)
++  const dry = url.searchParams.get("dry") === "1"
++
++  if (dry) {
++    return NextResponse.json({ ok: true, dry: true, retentionDays: VIEW_RAW_RETENTION_DAYS })
++  }
++
++  try {
++    const aggregated = await aggregateDailyQualifiedViews()
++    const pruned = await pruneRawViewEvents()
++    return NextResponse.json({
++      ok: true,
++      aggregatedDays: aggregated.rows,
++      prunedEvents: pruned.deleted,
++      retentionDays: VIEW_RAW_RETENTION_DAYS,
++    })
++  } catch {
++    return NextResponse.json({ ok: false, error: "Aggregation failed" }, { status: 500 })
++  }
++}
++
++export async function GET(request: Request) {
++  return handle(request)
++}
++
++export async function POST(request: Request) {
++  return handle(request)
++}
+diff --git a/app/api/posts/[id]/view/route.ts b/app/api/posts/[id]/view/route.ts
+new file mode 100644
+index 0000000..0326ae5
+--- /dev/null
++++ b/app/api/posts/[id]/view/route.ts
+@@ -0,0 +1,123 @@
++import { NextResponse } from "next/server"
++import { cookies, headers } from "next/headers"
++import { CONTRIBUTOR_COOKIE, verifyContributorSessionToken } from "@/lib/contributors/auth"
++import {
++  findViewEvent,
++  getPostForView,
++  recordViewEvent,
++} from "@/lib/contributors/view-events"
++import { recentContributorIpHashes } from "@/lib/contributors/repo"
++import {
++  classifyView,
++  ipHash,
++  utcDay,
++  visitorHash,
++  type DisqualificationReason,
++} from "@/lib/contributors/view-quality"
++import { clientIpFromHeaders, ipHashSecret, viewHashSecret } from "@/lib/contributors/request"
++import { OWN_IP_LOOKBACK_DAYS, VIEW_RATE_LIMIT } from "@/lib/contributors/constants"
++import { createRateLimiter } from "@/lib/newsletter/rate-limit"
++
++export const runtime = "nodejs"
++export const dynamic = "force-dynamic"
++
++/**
++ * The qualified-view beacon.
++ *
++ * Tiny, cookie-free in what it STORES, and silent: it always answers 204 and
++ * never tells the caller why a view was rejected. It reads the contributor
++ * cookie only to recognise a post's own author (nothing is stored from it).
++ *
++ * Rate limits are in-process, per IP and per post. They exist to blunt a script,
++ * not to police a busy article: one row per visitor per day is enforced by the
++ * unique index anyway.
++ */
++
++const ipLimiter = createRateLimiter({ limit: VIEW_RATE_LIMIT.perIpPerMinute, windowMs: 60_000 })
++const postLimiter = createRateLimiter({ limit: VIEW_RATE_LIMIT.perPostPerMinute, windowMs: 60_000 })
++
++function noContent(): NextResponse {
++  return new NextResponse(null, { status: 204, headers: { "cache-control": "no-store" } })
++}
++
++export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
++  try {
++    const { id } = await context.params
++    const postId = Number(id)
++    if (!Number.isInteger(postId) || postId <= 0) return noContent()
++
++    const secret = viewHashSecret()
++    // Without the secret the pipeline cannot hash without a guessable value, so
++    // it collects nothing rather than collecting something meaningless.
++    if (!secret) return noContent()
++
++    const h = await headers()
++    const ip = clientIpFromHeaders((name) => h.get(name))
++    const userAgent = h.get("user-agent") ?? ""
++
++    const now = new Date()
++    const day = utcDay(now)
++
++    let body: { dwellMs?: unknown; interacted?: unknown } = {}
++    try {
++      body = (await request.json()) as typeof body
++    } catch {
++      body = {}
++    }
++    const dwellMs = typeof body.dwellMs === "number" && Number.isFinite(body.dwellMs) ? Math.max(0, body.dwellMs) : 0
++    const interacted = body.interacted === true
++
++    const post = await getPostForView(postId)
++    if (!post) return noContent()
++
++    // --- own-view exclusion -------------------------------------------------
++    let isOwnContributor = false
++    if (post.contributor_id) {
++      const store = await cookies()
++      const session = await verifyContributorSessionToken(store.get(CONTRIBUTOR_COOKIE)?.value)
++      if (session && session.cid === post.contributor_id) isOwnContributor = true
++
++      if (!isOwnContributor) {
++        const ipSecret = ipHashSecret()
++        if (ipSecret) {
++          const hash = ipHash({ secret: ipSecret, ip })
++          const recent = await recentContributorIpHashes(post.contributor_id, OWN_IP_LOOKBACK_DAYS)
++          if (recent.includes(hash)) isOwnContributor = true
++        }
++      }
++    }
++
++    const rateLimited = !ipLimiter.attempt(`view:ip:${ip}`, now) || !postLimiter.attempt(`view:post:${postId}`, now)
++
++    const hash = visitorHash({ secret, day, ip, userAgent })
++    const existing = await findViewEvent(postId, day, hash)
++    if (existing?.qualified) return noContent()
++
++    const verdict = classifyView({
++      postPublished: true,
++      userAgent,
++      dwellMs,
++      interacted,
++      rateLimited,
++      isOwnContributor,
++      ipMatchesContributor: false,
++    })
++
++    const reason: DisqualificationReason | null =
++      !verdict.qualified && existing ? "duplicate" : verdict.reason
++
++    await recordViewEvent({
++      postId,
++      day,
++      visitorHash: hash,
++      qualified: verdict.qualified,
++      dwellMs,
++      reason,
++    })
++
++    return noContent()
++  } catch {
++    // Never surface an error: the beacon is best-effort.
++    return noContent()
++  }
++}
+diff --git a/app/blog/[slug]/page.tsx b/app/blog/[slug]/page.tsx
+index 76e6947..a43c8f1 100644
+--- a/app/blog/[slug]/page.tsx
++++ b/app/blog/[slug]/page.tsx
+@@ -15,6 +15,7 @@ import { PostCard } from "@/components/post-card"
+ import { AdSlot } from "@/components/ad-slot"
+ import { NewsletterForm } from "@/components/newsletter-form"
+ import { BlogViewTracker } from "@/components/blog-view-tracker"
++import { QualifiedViewBeacon } from "@/components/blog/qualified-view-beacon"
+ import { ExpandableExcerpt } from "@/components/expandable-excerpt"
+ import { CommentsSection } from "@/components/comments/CommentsSection"
+ import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
+@@ -95,6 +96,9 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
+     <div className="flex min-h-dvh flex-col">
+       <SiteHeader />
+       <BlogViewTracker postId={post.id} />
++      {/* One extra request, and only on contributor posts: the qualified-view
++          history Phase 2 will pay from. Legacy posts add no request at all. */}
++      {isContributorPost ? <QualifiedViewBeacon postId={post.id} /> : null}
+ 
+       <script
+         type="application/ld+json"
+diff --git a/components/blog/qualified-view-beacon.tsx b/components/blog/qualified-view-beacon.tsx
+new file mode 100644
+index 0000000..bb62b0a
+--- /dev/null
++++ b/components/blog/qualified-view-beacon.tsx
+@@ -0,0 +1,97 @@
++"use client"
++
++import { useEffect, useRef } from "react"
++
++/**
++ * Qualified-view beacon.
++ *
++ * Sends exactly ONE request per page view, and only when the article was really
++ * being read: the tab has been visible for at least 10 seconds AND the visitor
++ * has scrolled, tapped or typed at least once.
++ *
++ * Deliberately tiny: no dependencies, no cookies read or written, no listener
++ * that survives after the send. The server hashes and stores nothing that
++ * identifies the person (see app/api/posts/[id]/view/route.ts).
++ */
++
++const MIN_VISIBLE_MS = 10_000
++const TICK_MS = 1000
++
++export function QualifiedViewBeacon({ postId }: { postId: number }) {
++  const sentRef = useRef(false)
++
++  useEffect(() => {
++    if (sentRef.current) return
++
++    let visibleMs = 0
++    let interacted = false
++    let lastTick = document.visibilityState === "visible" ? performance.now() : 0
++    let timer: number | undefined
++
++    const send = (dwellMs: number) => {
++      if (sentRef.current) return
++      sentRef.current = true
++      if (timer) window.clearInterval(timer)
++      cleanup()
++
++      const payload = JSON.stringify({ dwellMs: Math.round(dwellMs), interacted: true })
++      const url = `/api/posts/${postId}/view`
++      try {
++        if (navigator.sendBeacon) {
++          const blob = new Blob([payload], { type: "application/json" })
++          if (navigator.sendBeacon(url, blob)) return
++        }
++      } catch {
++        // fall through to fetch
++      }
++      void fetch(url, {
++        method: "POST",
++        body: payload,
++        headers: { "content-type": "application/json" },
++        keepalive: true,
++        credentials: "same-origin",
++      }).catch(() => {})
++    }
++
++    const onInteraction = () => {
++      interacted = true
++    }
++    const onVisibility = () => {
++      const now = performance.now()
++      if (document.visibilityState === "visible") {
++        lastTick = now
++      } else {
++        visibleMs += now - lastTick
++        lastTick = 0
++      }
++    }
++    const tick = () => {
++      const now = performance.now()
++      if (document.visibilityState === "visible" && lastTick > 0) {
++        visibleMs += now - lastTick
++        lastTick = now
++      }
++      if (interacted && visibleMs >= MIN_VISIBLE_MS) send(visibleMs)
++    }
++
++    const cleanup = () => {
++      document.removeEventListener("visibilitychange", onVisibility)
++      window.removeEventListener("scroll", onInteraction, true)
++      window.removeEventListener("pointerdown", onInteraction, true)
++      window.removeEventListener("keydown", onInteraction, true)
++      window.removeEventListener("touchstart", onInteraction, true)
++    }
++
++    document.addEventListener("visibilitychange", onVisibility)
++    window.addEventListener("scroll", onInteraction, { passive: true, capture: true })
++    window.addEventListener("pointerdown", onInteraction, { passive: true, capture: true })
++    window.addEventListener("keydown", onInteraction, true)
++    window.addEventListener("touchstart", onInteraction, { passive: true, capture: true })
++
++    timer = window.setInterval(tick, TICK_MS)
++
++    return cleanup
++  }, [postId])
++
++  return null
++}
+diff --git a/lib/contributors/view-events.ts b/lib/contributors/view-events.ts
+new file mode 100644
+index 0000000..716d1e4
+--- /dev/null
++++ b/lib/contributors/view-events.ts
+@@ -0,0 +1,99 @@
++/**
++ * Database side of the qualified-view pipeline.
++ *
++ * No raw IP, no raw user-agent, no cookie value: only the rotating
++ * `visitor_hash` (sha256 of VIEW_HASH_SECRET + UTC day + IP + UA family) and a
++ * boolean verdict with a reason. The unique key (post_id, day, visitor_hash)
++ * makes the beacon idempotent: a visitor is one row per post per day.
++ */
++
++import { sql } from "@/lib/db"
++import { VIEW_RAW_RETENTION_DAYS } from "./constants"
++import type { DisqualificationReason } from "./view-quality"
++
++export type PostForView = { id: number; contributor_id: number | null }
++
++export async function getPostForView(postId: number): Promise<PostForView | null> {
++  const rows = (await sql`
++    SELECT id, contributor_id FROM posts WHERE id = ${postId} LIMIT 1
++  `) as unknown as PostForView[]
++  return rows[0] ?? null
++}
++
++export async function findViewEvent(
++  postId: number,
++  day: string,
++  visitorHash: string,
++): Promise<{ qualified: boolean; reason: string | null } | null> {
++  const rows = (await sql`
++    SELECT qualified, reason
++      FROM post_view_events
++     WHERE post_id = ${postId} AND day = ${day}::date AND visitor_hash = ${visitorHash}
++     LIMIT 1
++  `) as unknown as { qualified: boolean; reason: string | null }[]
++  return rows[0] ?? null
++}
++
++/**
++ * Records one event. A later visit on the same day can upgrade an unqualified
++ * row to qualified (a reader who scrolled away after 3 seconds and came back to
++ * read properly), but can never downgrade a qualified one.
++ */
++export async function recordViewEvent(input: {
++  postId: number
++  day: string
++  visitorHash: string
++  qualified: boolean
++  dwellMs: number
++  reason: DisqualificationReason | null
++}): Promise<void> {
++  await sql`
++    INSERT INTO post_view_events (post_id, day, visitor_hash, qualified, dwell_ms, reason)
++    VALUES (
++      ${input.postId},
++      ${input.day}::date,
++      ${input.visitorHash},
++      ${input.qualified},
++      ${input.dwellMs},
++      ${input.reason}
++    )
++    ON CONFLICT (post_id, day, visitor_hash) DO UPDATE
++       SET qualified = post_view_events.qualified OR EXCLUDED.qualified,
++           dwell_ms = GREATEST(COALESCE(post_view_events.dwell_ms, 0), COALESCE(EXCLUDED.dwell_ms, 0)),
++           reason = CASE
++                      WHEN post_view_events.qualified OR EXCLUDED.qualified THEN NULL
++                      ELSE EXCLUDED.reason
++                    END
++  `
++}
++
++/** Aggregates raw events into the daily rollup. Idempotent. */
++export async function aggregateDailyQualifiedViews(): Promise<{ rows: number }> {
++  const rows = (await sql`
++    INSERT INTO post_daily_qualified_views (post_id, day, qualified_uniques, raw_events)
++    SELECT post_id,
++           day,
++           COUNT(*) FILTER (WHERE qualified)::int AS qualified_uniques,
++           COUNT(*)::int AS raw_events
++      FROM post_view_events
++     GROUP BY post_id, day
++    ON CONFLICT (post_id, day) DO UPDATE
++       SET qualified_uniques = EXCLUDED.qualified_uniques,
++           raw_events = EXCLUDED.raw_events
++    RETURNING post_id
++  `) as unknown as { post_id: number }[]
++  return { rows: rows.length }
++}
++
++/** Deletes raw events past the retention window (after aggregation). */
++export async function pruneRawViewEvents(days = VIEW_RAW_RETENTION_DAYS): Promise<{ deleted: number }> {
++  const rows = (await sql`
++    WITH removed AS (
++      DELETE FROM post_view_events
++       WHERE day < current_date - ${days}::int
++      RETURNING id
++    )
++    SELECT COUNT(*)::int AS deleted FROM removed
++  `) as unknown as { deleted: number }[]
++  return { deleted: rows[0]?.deleted ?? 0 }
++}
+diff --git a/lib/contributors/view-quality.test.ts b/lib/contributors/view-quality.test.ts
+new file mode 100644
+index 0000000..f13a0e3
+--- /dev/null
++++ b/lib/contributors/view-quality.test.ts
+@@ -0,0 +1,144 @@
++import { describe, expect, it } from "vitest"
++import {
++  classifyView,
++  ipHash,
++  isBotUserAgent,
++  userAgentFamily,
++  utcDay,
++  visitorHash,
++  withinOwnIpLookback,
++} from "./view-quality"
++
++const SECRET = "c".repeat(64)
++const CHROME =
++  "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
++
++const base = {
++  postPublished: true,
++  userAgent: CHROME,
++  dwellMs: 12_000,
++  interacted: true,
++  rateLimited: false,
++  isOwnContributor: false,
++  ipMatchesContributor: false,
++}
++
++describe("isBotUserAgent", () => {
++  it("accepts a real browser", () => {
++    expect(isBotUserAgent(CHROME)).toBe(false)
++    expect(isBotUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15")).toBe(false)
++  })
++
++  it("rejects empty, non-browser and known crawler UAs", () => {
++    for (const ua of [
++      "",
++      null,
++      undefined,
++      "curl/8.4.0",
++      "python-requests/2.31",
++      "HeadlessChrome/131.0.0.0",
++      "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
++      "Mozilla/5.0 (compatible; bingbot/2.0)",
++      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/120.0 Safari/537.36",
++      "Mozilla/5.0 (compatible; AhrefsBot/7.0)",
++      "WhatsApp/2.23",
++    ]) {
++      expect(isBotUserAgent(ua as string | null | undefined), String(ua)).toBe(true)
++    }
++  })
++})
++
++describe("classifyView", () => {
++  it("qualifies a real read", () => {
++    expect(classifyView(base)).toEqual({ qualified: true, reason: null })
++  })
++
++  it("disqualifies in a stable order", () => {
++    expect(classifyView({ ...base, userAgent: "Googlebot", dwellMs: 0, interacted: false })).toEqual({
++      qualified: false,
++      reason: "bot",
++    })
++    expect(classifyView({ ...base, isOwnContributor: true, interacted: false })).toEqual({
++      qualified: false,
++      reason: "own",
++    })
++    expect(classifyView({ ...base, interacted: false, dwellMs: 0 })).toEqual({
++      qualified: false,
++      reason: "no_interaction",
++    })
++    expect(classifyView({ ...base, dwellMs: 9_999 })).toEqual({ qualified: false, reason: "short_dwell" })
++    expect(classifyView({ ...base, rateLimited: true })).toEqual({ qualified: false, reason: "rate_limited" })
++    expect(classifyView({ ...base, postPublished: false })).toEqual({ qualified: false, reason: "duplicate" })
++  })
++
++  it("treats a contributor's own sign-in IP as their own view", () => {
++    expect(classifyView({ ...base, ipMatchesContributor: true })).toEqual({ qualified: false, reason: "own" })
++  })
++
++  it("accepts exactly the ten second boundary", () => {
++    expect(classifyView({ ...base, dwellMs: 10_000 }).qualified).toBe(true)
++  })
++
++  it("uses an injected threshold when one is given", () => {
++    expect(classifyView({ ...base, dwellMs: 4_000 }, { minDwellMs: 3_000 }).qualified).toBe(true)
++  })
++})
++
++describe("visitor hash", () => {
++  // Fake clock: the hash rotates at UTC midnight, so the day string is the clock.
++  const day1 = utcDay(new Date("2026-02-01T23:59:59.000Z"))
++  const day2 = utcDay(new Date("2026-02-02T00:00:01.000Z"))
++
++  it("is stable for the same visitor on the same day", () => {
++    const a = visitorHash({ secret: SECRET, day: day1, ip: "1.2.3.4", userAgent: CHROME })
++    const b = visitorHash({ secret: SECRET, day: day1, ip: "1.2.3.4", userAgent: CHROME })
++    expect(a).toBe(b)
++    expect(a).toMatch(/^[0-9a-f]{64}$/)
++  })
++
++  it("rotates every UTC day", () => {
++    const a = visitorHash({ secret: SECRET, day: day1, ip: "1.2.3.4", userAgent: CHROME })
++    const b = visitorHash({ secret: SECRET, day: day2, ip: "1.2.3.4", userAgent: CHROME })
++    expect(a).not.toBe(b)
++    expect(day1).not.toBe(day2)
++  })
++
++  it("differs by IP and by UA family, and never contains the raw values", () => {
++    const a = visitorHash({ secret: SECRET, day: day1, ip: "1.2.3.4", userAgent: CHROME })
++    const b = visitorHash({ secret: SECRET, day: day1, ip: "1.2.3.5", userAgent: CHROME })
++    const c = visitorHash({
++      secret: SECRET,
++      day: day1,
++      ip: "1.2.3.4",
++      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
++    })
++    expect(new Set([a, b, c]).size).toBe(3)
++    expect(a).not.toContain("1.2.3.4")
++  })
++
++  it("keeps the IP hash stable across days so own-view exclusion works", () => {
++    const a = ipHash({ secret: SECRET, ip: "1.2.3.4" })
++    const b = ipHash({ secret: SECRET, ip: "1.2.3.4" })
++    expect(a).toBe(b)
++    expect(a).toMatch(/^[0-9a-f]{64}$/)
++    expect(a).not.toContain("1.2.3.4")
++  })
++})
++
++describe("userAgentFamily", () => {
++  it("reduces a UA to browser and platform", () => {
++    expect(userAgentFamily(CHROME)).toBe("chrome/131 on android")
++    expect(userAgentFamily("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0 Safari/537.36")).toBe(
++      "edge/131 on windows",
++    )
++    expect(userAgentFamily("")).toBe("unknown")
++  })
++})
++
++describe("withinOwnIpLookback", () => {
++  it("covers 30 days and no more", () => {
++    const now = new Date("2026-03-01T12:00:00.000Z")
++    expect(withinOwnIpLookback(new Date("2026-02-15T12:00:00.000Z"), now)).toBe(true)
++    expect(withinOwnIpLookback(new Date("2026-01-01T12:00:00.000Z"), now)).toBe(false)
++  })
++})
+-- 
+2.39.5
+

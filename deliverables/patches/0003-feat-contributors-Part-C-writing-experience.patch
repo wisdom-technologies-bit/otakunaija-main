@@ -1,0 +1,2831 @@
+From 9243542d11805cd75c4fde818be226de527d8c34 Mon Sep 17 00:00:00 2001
+From: OtakuNaija Contributor Program <agent@otakunaija.local>
+Date: Sun, 6 Dec 2026 13:15:55 +0000
+Subject: [PATCH 3/8] feat(contributors): Part C writing experience
+
+Markdown editor with toolbar, autosave with an offline device copy, shared
+sanitised preview, word count, checklist that gates submit, per-trust-level
+limits, authenticated image upload with magic-byte checks and EXIF stripping,
+and server-side originality signals (title trigrams, 5-gram MinHash, SSRF-safe
+source comparison, spam patterns) stored on the submission for the editor.
+
+Drafts live in contributor_submissions only; nothing is written to posts
+until approval.
+---
+ app/actions/submissions.ts                    | 252 +++++++
+ app/contributor/new/page.tsx                  |  58 ++
+ app/contributor/submissions/[id]/page.tsx     |  87 +++
+ .../contributors/contributor-markdown.tsx     | 119 +++
+ components/contributors/editor.tsx            | 676 ++++++++++++++++++
+ lib/contributors/auth.test.ts                 |  43 +-
+ lib/contributors/checklist.test.ts            |  67 ++
+ lib/contributors/checklist.ts                 | 143 ++++
+ lib/contributors/images.test.ts               |  72 ++
+ lib/contributors/limits.test.ts               |  36 +
+ lib/contributors/limits.ts                    |  42 ++
+ lib/contributors/markdown.ts                  | 246 +++++++
+ lib/contributors/repo.ts                      | 133 +++-
+ lib/contributors/similarity.test.ts           | 108 +++
+ lib/contributors/similarity.ts                | 251 +++++++
+ lib/contributors/source-fetch.test.ts         |  84 +++
+ lib/contributors/source-fetch.ts              | 148 ++++
+ lib/contributors/words.ts                     |  10 +
+ 18 files changed, 2545 insertions(+), 30 deletions(-)
+ create mode 100644 app/actions/submissions.ts
+ create mode 100644 app/contributor/new/page.tsx
+ create mode 100644 app/contributor/submissions/[id]/page.tsx
+ create mode 100644 components/contributors/contributor-markdown.tsx
+ create mode 100644 components/contributors/editor.tsx
+ create mode 100644 lib/contributors/checklist.test.ts
+ create mode 100644 lib/contributors/checklist.ts
+ create mode 100644 lib/contributors/images.test.ts
+ create mode 100644 lib/contributors/limits.test.ts
+ create mode 100644 lib/contributors/limits.ts
+ create mode 100644 lib/contributors/markdown.ts
+ create mode 100644 lib/contributors/similarity.test.ts
+ create mode 100644 lib/contributors/similarity.ts
+ create mode 100644 lib/contributors/source-fetch.test.ts
+ create mode 100644 lib/contributors/source-fetch.ts
+ create mode 100644 lib/contributors/words.ts
+
+diff --git a/app/actions/submissions.ts b/app/actions/submissions.ts
+new file mode 100644
+index 0000000..04821b4
+--- /dev/null
++++ b/app/actions/submissions.ts
+@@ -0,0 +1,252 @@
++"use server"
++
++/**
++ * Submission actions: create a draft, autosave, submit for review, withdraw,
++ * and start an edit of a live post.
++ *
++ * Everything is scoped by the session's contributor id. The `id` in the payload
++ * is never trusted on its own: every UPDATE carries `AND contributor_id = $me`
++ * and the action reads the row back through the scoped query.
++ */
++
++import { revalidatePath } from "next/cache"
++import { redirect } from "next/navigation"
++import { newsletterConfig } from "@/lib/newsletter/config"
++import { requireContributorForAction } from "@/lib/contributors/session"
++import {
++  createSubmission,
++  createEditSubmission,
++  getContributorPost,
++  getSubmissionCounts,
++  getSubmissionForContributor,
++  loadSimilarityCandidates,
++  saveSubmissionDraft,
++  submitSubmission,
++  withdrawSubmission,
++  findPendingEdit,
++  type SubmissionSimilarity,
++} from "@/lib/contributors/repo"
++import { checkSubmissionLimits } from "@/lib/contributors/limits"
++import { buildChecklist, failedItemLabels } from "@/lib/contributors/checklist"
++import { detectPatterns, findDuplicates, sourceCopyScore } from "@/lib/contributors/similarity"
++import { extractMarkdownLinks, sanitizeContributorMarkdown } from "@/lib/contributors/markdown"
++import { fetchSourceText } from "@/lib/contributors/source-fetch"
++import { submissionDraftSchema, type SubmissionDraftInput } from "@/lib/contributors/validation"
++import { sendSubmissionReceivedEmail } from "@/lib/contributors/email"
++import { allowedImageHosts } from "@/lib/contributors/images"
++import type { TrustLevel } from "@/lib/contributors/constants"
++import { slugify } from "@/lib/contributors/validation"
++
++export type DraftState = {
++  ok: boolean
++  message: string
++  savedAt?: number
++  wordCount?: number
++  failures?: string[]
++  similarity?: SubmissionSimilarity
++}
++
++function siteHost(): string {
++  try {
++    return new URL(newsletterConfig().siteUrl).hostname
++  } catch {
++    return "otakunaija.name.ng"
++  }
++}
++
++function parseDraft(payload: unknown): { ok: true; data: SubmissionDraftInput } | { ok: false; message: string } {
++  const parsed = submissionDraftSchema.safeParse(payload)
++  if (!parsed.success) {
++    return { ok: false, message: parsed.error.issues[0]?.message ?? "Please check the form" }
++  }
++  return { ok: true, data: parsed.data }
++}
++
++export async function createDraftAction(): Promise<void> {
++  const contributor = await requireContributorForAction()
++  const counts = await getSubmissionCounts(contributor.id)
++  const verdict = checkSubmissionLimits((contributor.trust_level as TrustLevel) ?? 0, counts)
++  if (!verdict.allowed) {
++    redirect(`/contributor?limit=${verdict.reason}`)
++  }
++  const submission = await createSubmission(contributor.id)
++  redirect(`/contributor/submissions/${submission.id}`)
++}
++
++export async function saveDraftAction(id: number, payload: unknown): Promise<DraftState> {
++  let contributor
++  try {
++    contributor = await requireContributorForAction()
++  } catch {
++    return { ok: false, message: "Sign in to continue" }
++  }
++
++  const parsed = parseDraft(payload)
++  if (!parsed.ok) return { ok: false, message: parsed.message }
++
++  const existing = await getSubmissionForContributor(id, contributor.id)
++  if (!existing) return { ok: false, message: "That draft was not found." }
++  if (existing.status !== "draft" && existing.status !== "changes_requested") {
++    return { ok: false, message: "This submission is read-only while it waits for review." }
++  }
++
++  const data = parsed.data
++  const saved = await saveSubmissionDraft(id, contributor.id, {
++    title: data.title,
++    excerpt: data.excerpt,
++    category: data.category,
++    tags: data.tags,
++    coverImage: data.coverImage,
++    coverCredit: data.coverCredit,
++    contentMd: data.contentMd,
++    sources: data.sources,
++    wordCount: buildChecklist({
++      ...data,
++      categoryIsNews: data.category === "News",
++      siteHost: siteHost(),
++      imageHosts: allowedImageHosts(),
++    }).wordCount,
++  })
++  if (!saved) return { ok: false, message: "This submission is read-only while it waits for review." }
++
++  return {
++    ok: true,
++    message: "Saved",
++    savedAt: Date.now(),
++    wordCount: saved.word_count,
++  }
++}
++
++export async function submitForReviewAction(id: number, payload: unknown): Promise<DraftState> {
++  let contributor
++  try {
++    contributor = await requireContributorForAction()
++  } catch {
++    return { ok: false, message: "Sign in to continue" }
++  }
++
++  const parsed = parseDraft(payload)
++  if (!parsed.ok) return { ok: false, message: parsed.message }
++  const data = parsed.data
++
++  const existing = await getSubmissionForContributor(id, contributor.id)
++  if (!existing) return { ok: false, message: "That draft was not found." }
++  if (existing.status !== "draft" && existing.status !== "changes_requested") {
++    return { ok: false, message: "This submission has already been sent for review." }
++  }
++
++  const hosts = allowedImageHosts()
++  const host = siteHost()
++  const checklist = buildChecklist({
++    ...data,
++    categoryIsNews: data.category === "News",
++    siteHost: host,
++    imageHosts: hosts,
++  })
++  if (!checklist.canSubmit) {
++    return {
++      ok: false,
++      message: "Finish the checklist before submitting.",
++      failures: failedItemLabels(checklist),
++    }
++  }
++
++  const counts = await getSubmissionCounts(contributor.id)
++  const verdict = checkSubmissionLimits((contributor.trust_level as TrustLevel) ?? 0, counts)
++  if (!verdict.allowed) return { ok: false, message: verdict.message }
++
++  // --- Originality signals (stored, never auto-rejecting) -------------------
++  const similarity: SubmissionSimilarity = { computedAt: new Date().toISOString() }
++  try {
++    const candidates = await loadSimilarityCandidates(id)
++    const duplicates = findDuplicates({ title: data.title, body: data.contentMd }, candidates)
++    similarity.titleMatches = duplicates.titleMatches
++    similarity.bodyMatches = duplicates.bodyMatches
++    similarity.patterns = detectPatterns(data.contentMd, extractMarkdownLinks(data.contentMd))
++  } catch {
++    similarity.patterns = [{ code: "check_failed", detail: "the duplicate check could not run" }]
++  }
++
++  const firstSource = data.sources.find((source) => /^https?:\/\//i.test(source.url.trim()))
++  if (firstSource) {
++    const fetched = await fetchSourceText(firstSource.url.trim())
++    if (fetched.ok) {
++      similarity.sourceCopy = {
++        url: firstSource.url.trim(),
++        score: sourceCopyScore(data.contentMd, fetched.text),
++        checked: true,
++      }
++    } else {
++      similarity.sourceCopy = {
++        url: firstSource.url.trim(),
++        score: 0,
++        checked: false,
++        note: `source could not be read (${fetched.reason})`,
++      }
++    }
++  }
++
++  const sanitizedBody = sanitizeContributorMarkdown(data.contentMd, hosts)
++  const submitted = await submitSubmission(id, contributor.id, {
++    title: data.title,
++    slug: slugify(data.title),
++    excerpt: data.excerpt,
++    category: data.category,
++    tags: data.tags,
++    coverImage: data.coverImage,
++    coverCredit: data.coverCredit,
++    contentMd: sanitizedBody,
++    sources: data.sources,
++    wordCount: checklist.wordCount,
++    similarity,
++  })
++  if (!submitted) return { ok: false, message: "This submission has already been sent for review." }
++
++  void sendSubmissionReceivedEmail({
++    to: contributor.email,
++    title: data.title,
++    submissionId: submitted.id,
++    siteUrl: newsletterConfig().siteUrl,
++  }).catch(() => {})
++
++  revalidatePath("/contributor")
++  revalidatePath(`/contributor/submissions/${id}`)
++  revalidatePath("/admin/submissions")
++
++  return { ok: true, message: "Submitted for review", wordCount: submitted.word_count, similarity }
++}
++
++export async function withdrawSubmissionAction(formData: FormData): Promise<void> {
++  const contributor = await requireContributorForAction()
++  const id = Number(formData.get("id") ?? 0)
++  if (Number.isInteger(id) && id > 0) {
++    await withdrawSubmission(id, contributor.id)
++  }
++  revalidatePath("/contributor")
++  revalidatePath(`/contributor/submissions/${id}`)
++  revalidatePath("/admin/submissions")
++  redirect("/contributor?withdrawn=1")
++}
++
++export async function startEditAction(formData: FormData): Promise<void> {
++  const contributor = await requireContributorForAction()
++  const postId = Number(formData.get("postId") ?? 0)
++  if (!Number.isInteger(postId) || postId <= 0) redirect("/contributor")
++
++  const post = await getContributorPost(postId, contributor.id)
++  if (!post) redirect("/contributor")
++
++  const pending = await findPendingEdit(contributor.id, post.id)
++  if (pending) redirect(`/contributor/submissions/${pending.id}`)
++
++  const submission = await createEditSubmission(contributor.id, {
++    id: post.id,
++    title: post.title,
++    excerpt: post.excerpt,
++    content: post.content,
++    category: post.category,
++    tags: post.tags,
++    cover_image: post.cover_image,
++  })
++  redirect(`/contributor/submissions/${submission.id}`)
++}
+diff --git a/app/contributor/new/page.tsx b/app/contributor/new/page.tsx
+new file mode 100644
+index 0000000..5d3e97c
+--- /dev/null
++++ b/app/contributor/new/page.tsx
+@@ -0,0 +1,58 @@
++import type { Metadata } from "next"
++import { redirect } from "next/navigation"
++import { PenLine } from "lucide-react"
++import { ContributorChrome } from "@/components/contributors/contributor-chrome"
++import { getContributor } from "@/lib/contributors/session"
++import { createDraftAction } from "@/app/actions/submissions"
++import { getSubmissionCounts } from "@/lib/contributors/repo"
++import { checkSubmissionLimits } from "@/lib/contributors/limits"
++import type { TrustLevel } from "@/lib/contributors/constants"
++
++export const metadata: Metadata = {
++  title: "New article",
++  robots: { index: false, follow: false },
++}
++
++export const dynamic = "force-dynamic"
++
++export default async function NewSubmissionPage() {
++  const contributor = await getContributor()
++  if (!contributor) redirect("/contributors/join")
++
++  const counts = await getSubmissionCounts(contributor.id)
++  const verdict = checkSubmissionLimits((contributor.trust_level as TrustLevel) ?? 0, counts)
++
++  return (
++    <ContributorChrome contributor={contributor} active="/contributor/new">
++      <div className="mx-auto max-w-xl">
++        <h1 className="font-display text-2xl font-bold md:text-3xl">New article</h1>
++        <p className="mt-2 text-sm leading-relaxed text-foreground/75">
++          You will get an editor with a checklist, autosave and a preview that looks exactly like the published page.
++          Nothing goes live until an editor approves it.
++        </p>
++
++        {verdict.allowed ? (
++          <form action={createDraftAction} className="mt-6">
++            <button
++              type="submit"
++              className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground hover:bg-primary/90"
++            >
++              <PenLine className="h-4 w-4" /> Start a draft
++            </button>
++          </form>
++        ) : (
++          <p className="mt-6 rounded-lg border border-orange-500/40 bg-orange-500/10 px-3 py-2 text-sm text-orange-700 dark:text-orange-300">
++            {verdict.message}
++          </p>
++        )}
++
++        <ul className="mt-8 space-y-2 text-xs leading-relaxed text-muted-foreground">
++          <li>News needs at least one source link.</li>
++          <li>Every cover image needs a credit line.</li>
++          <li>Images must be uploaded here, not pasted from another site.</li>
++          <li>Earnings depend on real ad revenue and are not guaranteed.</li>
++        </ul>
++      </div>
++    </ContributorChrome>
++  )
++}
+diff --git a/app/contributor/submissions/[id]/page.tsx b/app/contributor/submissions/[id]/page.tsx
+new file mode 100644
+index 0000000..a5d7894
+--- /dev/null
++++ b/app/contributor/submissions/[id]/page.tsx
+@@ -0,0 +1,87 @@
++import type { Metadata } from "next"
++import Link from "next/link"
++import { notFound, redirect } from "next/navigation"
++import { ContributorChrome } from "@/components/contributors/contributor-chrome"
++import { SubmissionEditor } from "@/components/contributors/editor"
++import { getContributor } from "@/lib/contributors/session"
++import { getSubmissionForContributor } from "@/lib/contributors/repo"
++import { BLOG_CATEGORIES } from "@/lib/posts"
++import { allowedImageHosts } from "@/lib/contributors/images"
++import { newsletterConfig } from "@/lib/newsletter/config"
++
++export const metadata: Metadata = {
++  title: "Your submission",
++  robots: { index: false, follow: false },
++}
++
++export const dynamic = "force-dynamic"
++
++export default async function SubmissionPage({ params }: { params: Promise<{ id: string }> }) {
++  const contributor = await getContributor()
++  if (!contributor) redirect("/contributors/join")
++
++  const { id } = await params
++  const submissionId = Number(id)
++  if (!Number.isInteger(submissionId) || submissionId <= 0) notFound()
++
++  // Scoped by the session's contributor id: another contributor's id is a 404,
++  // not a 403, so the route cannot be used to discover ids.
++  const submission = await getSubmissionForContributor(submissionId, contributor.id)
++  if (!submission) notFound()
++
++  const readOnly = submission.status !== "draft" && submission.status !== "changes_requested"
++  let host = "otakunaija.name.ng"
++  try {
++    host = new URL(newsletterConfig().siteUrl).hostname
++  } catch {
++    // keep the default
++  }
++
++  return (
++    <ContributorChrome contributor={contributor} active="/contributor">
++      <div className="flex flex-wrap items-center justify-between gap-2">
++        <div>
++          <p className="text-xs font-semibold uppercase tracking-wider text-primary">
++            {submission.post_id ? "Edit of a published article" : "Submission"}
++          </p>
++          <h1 className="mt-1 font-display text-2xl font-bold md:text-3xl">
++            {submission.title || "Untitled draft"}
++          </h1>
++        </div>
++        <Link href="/contributor" className="text-xs font-medium text-primary underline underline-offset-2">
++          Back to dashboard
++        </Link>
++      </div>
++
++      {submission.status === "changes_requested" && submission.editor_note ? (
++        <div className="mt-4 rounded-lg border border-orange-500/40 bg-orange-500/10 px-3 py-2 text-sm">
++          <p className="font-semibold text-orange-700 dark:text-orange-300">An editor asked for changes</p>
++          <p className="mt-1 whitespace-pre-wrap text-foreground/85">{submission.editor_note}</p>
++        </div>
++      ) : null}
++
++      {submission.status === "rejected" && submission.editor_note ? (
++        <div className="mt-4 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm">
++          <p className="font-semibold text-destructive">Not accepted</p>
++          <p className="mt-1 whitespace-pre-wrap text-foreground/85">{submission.editor_note}</p>
++        </div>
++      ) : null}
++
++      {submission.status === "submitted" ? (
++        <p className="mt-4 rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground/75">
++          This submission is with the editors and is read-only until they respond. You can withdraw it below.
++        </p>
++      ) : null}
++
++      <div className="mt-6">
++        <SubmissionEditor
++          submission={submission}
++          categories={BLOG_CATEGORIES}
++          imageHosts={allowedImageHosts()}
++          siteHost={host}
++          readOnly={readOnly}
++        />
++      </div>
++    </ContributorChrome>
++  )
++}
+diff --git a/components/contributors/contributor-markdown.tsx b/components/contributors/contributor-markdown.tsx
+new file mode 100644
+index 0000000..16b2637
+--- /dev/null
++++ b/components/contributors/contributor-markdown.tsx
+@@ -0,0 +1,119 @@
++import ReactMarkdown from "react-markdown"
++import remarkGfm from "remark-gfm"
++import rehypeSanitize from "rehype-sanitize"
++import {
++  contributorSanitizeSchema,
++  decodeHtmlEntities,
++  isExternalHref,
++  isSafeHref,
++} from "@/lib/contributors/markdown"
++import { allowedImageHosts } from "@/lib/contributors/images"
++
++/**
++ * The one renderer for contributor content. Used by the public post page and by
++ * the editor's live preview, so what a contributor sees while writing is
++ * exactly what readers get.
++ *
++ * No rehype-raw. `rehype-sanitize` runs first with an explicit allow-list, then
++ * `rehypeRestrictImages` drops any image whose host is not ours.
++ */
++
++type HastNode = {
++  type: string
++  tagName?: string
++  properties?: Record<string, unknown>
++  children?: HastNode[]
++  value?: string
++}
++
++function imageHostAllowed(src: string, hosts: string[]): boolean {
++  try {
++    const url = new URL(decodeHtmlEntities(src))
++    return url.protocol === "https:" && hosts.includes(url.hostname.toLowerCase())
++  } catch {
++    return false
++  }
++}
++
++/** Removes <img> elements that point at a host we do not serve images from. */
++function rehypeRestrictImages(options: { hosts: string[] }) {
++  const hosts = options.hosts
++  return (tree: unknown) => {
++    const root = tree as HastNode
++    const walk = (node: HastNode) => {
++      if (!node.children) return
++      node.children = node.children.filter((child) => {
++        if (child.type === "element" && child.tagName === "img") {
++          const src = typeof child.properties?.src === "string" ? (child.properties.src as string) : ""
++          return imageHostAllowed(src, hosts)
++        }
++        walk(child)
++        return true
++      })
++    }
++    walk(root)
++  }
++}
++
++export function ContributorMarkdown({
++  markdown,
++  className,
++}: {
++  markdown: string
++  className?: string
++}) {
++  const hosts = allowedImageHosts()
++
++  return (
++    <ReactMarkdown
++      remarkPlugins={[remarkGfm]}
++      rehypePlugins={[
++        rehypeSanitize(contributorSanitizeSchema),
++        [rehypeRestrictImages, { hosts }],
++      ] as never}
++      components={{
++        a({ href, children, ...props }) {
++          const target = typeof href === "string" ? href : ""
++          if (!isSafeHref(target)) {
++            // Unsafe target: keep the words, lose the link.
++            return <span {...props}>{children}</span>
++          }
++          const text = String(children)
++          const looksLikeUrl = /^https?:\/\//i.test(text.trim())
++          const spoofed = looksLikeUrl && decodeHtmlEntities(text.trim()) !== decodeHtmlEntities(target.trim())
++          const external = isExternalHref(target)
++          return (
++            <a
++              {...props}
++              href={target}
++              {...(external ? { target: "_blank", rel: "nofollow ugc noopener" } : {})}
++            >
++              {/* Link text that claims to be a different URL is replaced by the
++                  real destination, so a reader can never be shown one host and
++                  sent to another. */}
++              {spoofed ? target : children}
++            </a>
++          )
++        },
++        img({ src, alt, title }) {
++          const source = typeof src === "string" ? src : ""
++          if (!imageHostAllowed(source, hosts)) return null
++          return (
++            // eslint-disable-next-line @next/next/no-img-element
++            <img
++              src={source}
++              alt={alt ?? ""}
++              title={title ?? undefined}
++              loading="lazy"
++              decoding="async"
++              referrerPolicy="no-referrer"
++              className="my-6 w-full rounded-xl border border-border"
++            />
++          )
++        },
++      }}
++    >
++      {markdown}
++    </ReactMarkdown>
++  )
++}
+diff --git a/components/contributors/editor.tsx b/components/contributors/editor.tsx
+new file mode 100644
+index 0000000..b07de7d
+--- /dev/null
++++ b/components/contributors/editor.tsx
+@@ -0,0 +1,676 @@
++"use client"
++
++import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react"
++import dynamic from "next/dynamic"
++import { useRouter } from "next/navigation"
++import {
++  Bold,
++  CheckCircle2,
++  Circle,
++  ImagePlus,
++  Italic,
++  Link2,
++  List,
++  Loader2,
++  Minus,
++  Quote,
++  Send,
++  Upload,
++} from "lucide-react"
++import { buildChecklist } from "@/lib/contributors/checklist"
++import { AUTOSAVE_INTERVAL_MS, TAGS_MAX, TITLE_MAX } from "@/lib/contributors/constants"
++import type { SubmissionRow } from "@/lib/contributors/repo"
++import { saveDraftAction, submitForReviewAction, withdrawSubmissionAction, type DraftState } from "@/app/actions/submissions"
++import { cn } from "@/lib/utils"
++
++// The renderer is the heaviest part of this screen; it is code-split and only
++// fetched when the contributor opens the preview.
++const ContributorMarkdown = dynamic(
++  () => import("@/components/contributors/contributor-markdown").then((mod) => mod.ContributorMarkdown),
++  {
++    ssr: false,
++    loading: () => <p className="text-sm text-muted-foreground">Loading preview…</p>,
++  },
++)
++
++type Draft = {
++  title: string
++  excerpt: string
++  category: string
++  tags: string
++  coverImage: string
++  coverCredit: string
++  contentMd: string
++  sources: { url: string; label: string }[]
++}
++
++const LOCAL_KEY = (id: number) => `otakunaija:contributor:draft:${id}`
++
++function splitTags(raw: string): string[] {
++  return raw
++    .split(",")
++    .map((tag) => tag.trim().toLowerCase())
++    .filter(Boolean)
++    .slice(0, TAGS_MAX)
++}
++
++function suggestExcerpt(body: string): string {
++  const firstParagraph = body
++    .split(/\n{2,}/)
++    .map((block) => block.replace(/^#+\s*/, "").replace(/[*_`>#-]/g, "").trim())
++    .find((block) => block.split(/\s+/).filter(Boolean).length >= 15)
++  if (!firstParagraph) return ""
++  return firstParagraph.slice(0, 200)
++}
++
++export function SubmissionEditor({
++  submission,
++  categories,
++  imageHosts,
++  siteHost,
++  readOnly,
++}: {
++  submission: SubmissionRow
++  categories: readonly string[]
++  imageHosts: string[]
++  siteHost: string
++  readOnly: boolean
++}) {
++  const router = useRouter()
++  const [draft, setDraft] = useState<Draft>({
++    title: submission.title ?? "",
++    excerpt: submission.excerpt ?? "",
++    category: submission.category ?? "",
++    tags: (submission.tags ?? []).join(", "),
++    coverImage: submission.cover_image ?? "",
++    coverCredit: submission.cover_credit ?? "",
++    contentMd: submission.content_md ?? "",
++    sources: submission.sources ?? [{ url: "", label: "" }],
++  })
++  const [savedState, setSavedState] = useState<"idle" | "saving" | "saved" | "local" | "error">("idle")
++  const [savedAt, setSavedAt] = useState<number | null>(null)
++  const [showPreview, setShowPreview] = useState(false)
++  const [uploading, setUploading] = useState<null | "cover" | "inline">(null)
++  const [submitState, setSubmitState] = useState<DraftState | null>(null)
++  const [isPending, startTransition] = useTransition()
++  const [offlineDraft, setOfflineDraft] = useState<Draft | null>(null)
++
++  const bodyRef = useRef<HTMLTextAreaElement>(null)
++  const coverInputRef = useRef<HTMLInputElement>(null)
++  const inlineInputRef = useRef<HTMLInputElement>(null)
++  const lastSavedPayload = useRef<string>(JSON.stringify(draft))
++
++  const tags = splitTags(draft.tags)
++  const payload = useMemo(
++    () => ({
++      title: draft.title,
++      excerpt: draft.excerpt,
++      category: draft.category,
++      tags,
++      coverImage: draft.coverImage,
++      coverCredit: draft.coverCredit,
++      contentMd: draft.contentMd,
++      sources: draft.sources.filter((source) => source.url.trim() || source.label.trim()),
++    }),
++    [draft, tags],
++  )
++
++  const checklist = useMemo(
++    () =>
++      buildChecklist({
++        ...payload,
++        categoryIsNews: payload.category === "News",
++        siteHost,
++        imageHosts,
++      }),
++    [payload, siteHost, imageHosts],
++  )
++
++  // Restore a local copy if the browser has one newer than the server row.
++  useEffect(() => {
++    if (readOnly) return
++    try {
++      const raw = window.localStorage.getItem(LOCAL_KEY(submission.id))
++      if (!raw) return
++      const parsed = JSON.parse(raw) as { savedAt: number; draft: Draft }
++      if (parsed?.savedAt && parsed.savedAt > new Date(submission.updated_at).getTime()) {
++        setOfflineDraft(parsed.draft)
++      }
++    } catch {
++      // A corrupt local copy is not worth an error message.
++    }
++  }, [readOnly, submission.id, submission.updated_at])
++
++  const persist = useCallback(
++    async (next: Draft, mode: "auto" | "manual") => {
++      if (readOnly) return
++      const body = {
++        title: next.title,
++        excerpt: next.excerpt,
++        category: next.category,
++        tags: splitTags(next.tags),
++        coverImage: next.coverImage,
++        coverCredit: next.coverCredit,
++        contentMd: next.contentMd,
++        sources: next.sources.filter((source) => source.url.trim() || source.label.trim()),
++      }
++      const serialised = JSON.stringify(body)
++      if (mode === "auto" && serialised === lastSavedPayload.current) return
++
++      setSavedState("saving")
++      try {
++        const result = await saveDraftAction(submission.id, body)
++        if (result.ok) {
++          lastSavedPayload.current = serialised
++          setSavedState("saved")
++          setSavedAt(result.savedAt ?? Date.now())
++          window.localStorage.removeItem(LOCAL_KEY(submission.id))
++        } else {
++          setSavedState("error")
++        }
++      } catch {
++        // Offline: keep the work on the device and say so plainly.
++        try {
++          window.localStorage.setItem(
++            LOCAL_KEY(submission.id),
++            JSON.stringify({ savedAt: Date.now(), draft: next }),
++          )
++        } catch {
++          // Storage full or blocked; nothing else we can do.
++        }
++        setSavedState("local")
++      }
++    },
++    [readOnly, submission.id],
++  )
++
++  // Autosave on a timer, and once more when the tab is hidden or closed.
++  useEffect(() => {
++    if (readOnly) return
++    const interval = window.setInterval(() => {
++      void persist(draft, "auto")
++    }, AUTOSAVE_INTERVAL_MS)
++    const onVisibility = () => {
++      if (document.visibilityState === "hidden") void persist(draft, "auto")
++    }
++    document.addEventListener("visibilitychange", onVisibility)
++    return () => {
++      window.clearInterval(interval)
++      document.removeEventListener("visibilitychange", onVisibility)
++    }
++  }, [draft, persist, readOnly])
++
++  const update = (patch: Partial<Draft>) => {
++    setDraft((current) => {
++      const next = { ...current, ...patch }
++      // Auto-suggest the excerpt from the first real paragraph, but never
++      // overwrite words the contributor typed.
++      if (patch.contentMd !== undefined && current.excerpt.trim() === "") {
++        const suggestion = suggestExcerpt(next.contentMd)
++        if (suggestion) next.excerpt = suggestion
++      }
++      return next
++    })
++  }
++
++  // --- toolbar -------------------------------------------------------------
++  const applyToBody = (transform: (value: string, start: number, end: number) => { value: string; caret: number }) => {
++    const element = bodyRef.current
++    if (!element) return
++    const start = element.selectionStart
++    const end = element.selectionEnd
++    const result = transform(draft.contentMd, start, end)
++    update({ contentMd: result.value })
++    requestAnimationFrame(() => {
++      element.focus()
++      element.setSelectionRange(result.caret, result.caret)
++    })
++  }
++
++  const wrap = (before: string, after = before, placeholder = "text") =>
++    applyToBody((value, start, end) => {
++      const selected = value.slice(start, end) || placeholder
++      const next = `${value.slice(0, start)}${before}${selected}${after}${value.slice(end)}`
++      return { value: next, caret: start + before.length + selected.length }
++    })
++
++  const prefixLines = (prefix: string) =>
++    applyToBody((value, start, end) => {
++      const lineStart = value.lastIndexOf("\n", start - 1) + 1
++      const block = value.slice(lineStart, end)
++      const next = `${value.slice(0, lineStart)}${block
++        .split("\n")
++        .map((line) => `${prefix}${line}`)
++        .join("\n")}${value.slice(end)}`
++      return { value: next, caret: next.length }
++    })
++
++  const insertAtCursor = (text: string) =>
++    applyToBody((value, start, end) => ({
++      value: `${value.slice(0, start)}${text}${value.slice(end)}`,
++      caret: start + text.length,
++    }))
++
++  // --- uploads -------------------------------------------------------------
++  const uploadImage = async (file: File, kind: "cover" | "inline") => {
++    setUploading(kind)
++    try {
++      const body = new FormData()
++      body.set("file", file)
++      body.set("kind", kind)
++      const response = await fetch("/api/contributor/upload", { method: "POST", body })
++      const result = (await response.json().catch(() => null)) as { ok?: boolean; url?: string; error?: string } | null
++      if (response.ok && result?.ok && result.url) {
++        if (kind === "cover") update({ coverImage: result.url })
++        else insertAtCursor(`\n\n![image](${result.url})\n\n`)
++      } else {
++        setSubmitState({ ok: false, message: result?.error ?? "Upload failed." })
++      }
++    } catch {
++      setSubmitState({ ok: false, message: "Upload failed. Check your connection." })
++    } finally {
++      setUploading(null)
++    }
++  }
++
++  // --- submit / withdraw ---------------------------------------------------
++  const submit = () => {
++    startTransition(async () => {
++      const result = await submitForReviewAction(submission.id, payload)
++      setSubmitState(result)
++      if (result.ok) {
++        router.refresh()
++      }
++    })
++  }
++
++  const saveLabel =
++    savedState === "saving"
++      ? "Saving…"
++      : savedState === "saved"
++        ? `Saved${savedAt ? ` ${new Date(savedAt).toLocaleTimeString()}` : ""}`
++        : savedState === "local"
++          ? "Saved on this device (offline)"
++          : savedState === "error"
++            ? "Could not save"
++            : "Not saved yet"
++
++  return (
++    <div className="space-y-6">
++      {offlineDraft ? (
++        <div className="rounded-lg border border-orange-500/40 bg-orange-500/10 px-3 py-2 text-sm">
++          <p className="text-orange-700 dark:text-orange-300">
++            This device has a newer copy of this draft than the server.
++          </p>
++          <div className="mt-2 flex gap-2">
++            <button
++              type="button"
++              className="rounded-md bg-orange-600 px-2.5 py-1 text-xs font-semibold text-white"
++              onClick={() => {
++                setDraft(offlineDraft)
++                setOfflineDraft(null)
++                void persist(offlineDraft, "manual")
++              }}
++            >
++              Use the device copy
++            </button>
++            <button
++              type="button"
++              className="rounded-md border border-border px-2.5 py-1 text-xs font-medium"
++              onClick={() => setOfflineDraft(null)}
++            >
++              Keep the server copy
++            </button>
++          </div>
++        </div>
++      ) : null}
++
++      <div className="flex flex-wrap items-center justify-between gap-2">
++        <p className="text-xs text-muted-foreground" aria-live="polite">
++          {readOnly ? "Read-only while an editor reviews this." : saveLabel}
++        </p>
++        <p className="text-xs text-muted-foreground">{checklist.wordCount} words</p>
++      </div>
++
++      <div>
++        <label htmlFor="title" className="block text-sm font-medium">
++          Title
++        </label>
++        <input
++          id="title"
++          value={draft.title}
++          onChange={(event) => update({ title: event.target.value })}
++          maxLength={TITLE_MAX}
++          readOnly={readOnly}
++          placeholder="Say what happened"
++          className="mt-1.5 w-full rounded-lg border border-border bg-background px-3 py-2.5 text-base font-semibold outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
++        />
++      </div>
++
++      <div className="grid gap-4 sm:grid-cols-2">
++        <div>
++          <label htmlFor="category" className="block text-sm font-medium">
++            Category
++          </label>
++          <select
++            id="category"
++            value={draft.category}
++            onChange={(event) => update({ category: event.target.value })}
++            disabled={readOnly}
++            className="mt-1.5 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
++          >
++            <option value="">Choose a category</option>
++            {categories.map((category) => (
++              <option key={category} value={category}>
++                {category}
++              </option>
++            ))}
++          </select>
++        </div>
++        <div>
++          <label htmlFor="tags" className="block text-sm font-medium">
++            Tags (up to {TAGS_MAX}, comma separated)
++          </label>
++          <input
++            id="tags"
++            value={draft.tags}
++            onChange={(event) => update({ tags: event.target.value })}
++            readOnly={readOnly}
++            placeholder="jujutsu kaisen, shonen"
++            className="mt-1.5 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
++          />
++        </div>
++      </div>
++
++      <div>
++        <label htmlFor="excerpt" className="block text-sm font-medium">
++          Excerpt ({draft.excerpt.trim().length}/200)
++        </label>
++        <textarea
++          id="excerpt"
++          value={draft.excerpt}
++          onChange={(event) => update({ excerpt: event.target.value.slice(0, 200) })}
++          rows={2}
++          readOnly={readOnly}
++          className="mt-1.5 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
++        />
++      </div>
++
++      <div className="grid gap-4 sm:grid-cols-[8rem_1fr]">
++        <div>
++          <span className="block text-sm font-medium">Cover</span>
++          <button
++            type="button"
++            onClick={() => coverInputRef.current?.click()}
++            disabled={readOnly || uploading !== null}
++            className="mt-1.5 flex h-24 w-full items-center justify-center overflow-hidden rounded-lg border border-dashed border-border bg-muted text-xs text-muted-foreground disabled:opacity-60"
++          >
++            {draft.coverImage ? (
++              // eslint-disable-next-line @next/next/no-img-element
++              <img src={draft.coverImage} alt="" className="h-full w-full object-cover" />
++            ) : uploading === "cover" ? (
++              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
++            ) : (
++              <span className="flex flex-col items-center gap-1">
++                <Upload className="h-4 w-4" aria-hidden="true" /> Upload
++              </span>
++            )}
++          </button>
++          <input
++            ref={coverInputRef}
++            type="file"
++            accept="image/jpeg,image/png,image/webp"
++            className="hidden"
++            onChange={(event) => {
++              const file = event.target.files?.[0]
++              if (file) void uploadImage(file, "cover")
++            }}
++          />
++        </div>
++        <div>
++          <label htmlFor="coverCredit" className="block text-sm font-medium">
++            Cover credit (required)
++          </label>
++          <input
++            id="coverCredit"
++            value={draft.coverCredit}
++            onChange={(event) => update({ coverCredit: event.target.value })}
++            readOnly={readOnly}
++            placeholder="Art: Studio Name / Publisher"
++            className="mt-1.5 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
++          />
++        </div>
++      </div>
++
++      <div>
++        <div className="flex flex-wrap items-center justify-between gap-2">
++          <label htmlFor="body" className="text-sm font-medium">
++            Article
++          </label>
++          <div className="flex flex-wrap items-center gap-1">
++            <ToolbarButton label="Bold" onClick={() => wrap("**")} disabled={readOnly}>
++              <Bold className="h-4 w-4" />
++            </ToolbarButton>
++            <ToolbarButton label="Italic" onClick={() => wrap("_")} disabled={readOnly}>
++              <Italic className="h-4 w-4" />
++            </ToolbarButton>
++            <ToolbarButton label="Heading 2" onClick={() => prefixLines("## ")} disabled={readOnly}>
++              <span className="text-xs font-bold">H2</span>
++            </ToolbarButton>
++            <ToolbarButton label="Heading 3" onClick={() => prefixLines("### ")} disabled={readOnly}>
++              <span className="text-xs font-bold">H3</span>
++            </ToolbarButton>
++            <ToolbarButton label="List" onClick={() => prefixLines("- ")} disabled={readOnly}>
++              <List className="h-4 w-4" />
++            </ToolbarButton>
++            <ToolbarButton label="Quote" onClick={() => prefixLines("> ")} disabled={readOnly}>
++              <Quote className="h-4 w-4" />
++            </ToolbarButton>
++            <ToolbarButton label="Link" onClick={() => wrap("[", "](https://)", "link text")} disabled={readOnly}>
++              <Link2 className="h-4 w-4" />
++            </ToolbarButton>
++            <ToolbarButton
++              label="Upload image"
++              onClick={() => inlineInputRef.current?.click()}
++              disabled={readOnly || uploading !== null}
++            >
++              <ImagePlus className="h-4 w-4" />
++            </ToolbarButton>
++            <ToolbarButton label="Divider" onClick={() => insertAtCursor("\n\n---\n\n")} disabled={readOnly}>
++              <Minus className="h-4 w-4" />
++            </ToolbarButton>
++          </div>
++        </div>
++        <input
++          ref={inlineInputRef}
++          type="file"
++          accept="image/jpeg,image/png,image/webp"
++          className="hidden"
++          onChange={(event) => {
++            const file = event.target.files?.[0]
++            if (file) void uploadImage(file, "inline")
++          }}
++        />
++        <textarea
++          id="body"
++          ref={bodyRef}
++          value={draft.contentMd}
++          onChange={(event) => update({ contentMd: event.target.value })}
++          readOnly={readOnly}
++          rows={18}
++          placeholder="Write in markdown. Start with the point."
++          className="mt-2 w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm leading-relaxed outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
++        />
++      </div>
++
++      <fieldset>
++        <legend className="text-sm font-medium">Sources</legend>
++        <div className="mt-2 space-y-2">
++          {draft.sources.map((source, index) => (
++            <div key={index} className="flex flex-col gap-2 sm:flex-row">
++              <input
++                value={source.url}
++                onChange={(event) => {
++                  const next = [...draft.sources]
++                  next[index] = { ...next[index], url: event.target.value }
++                  update({ sources: next })
++                }}
++                readOnly={readOnly}
++                placeholder="https://source"
++                className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm"
++              />
++              <input
++                value={source.label}
++                onChange={(event) => {
++                  const next = [...draft.sources]
++                  next[index] = { ...next[index], label: event.target.value }
++                  update({ sources: next })
++                }}
++                readOnly={readOnly}
++                placeholder="Label"
++                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm sm:w-48"
++              />
++            </div>
++          ))}
++        </div>
++        {!readOnly ? (
++          <button
++            type="button"
++            onClick={() => update({ sources: [...draft.sources, { url: "", label: "" }] })}
++            className="mt-2 text-xs font-medium text-primary underline underline-offset-2"
++          >
++            Add another source
++          </button>
++        ) : null}
++      </fieldset>
++
++      <div className="rounded-xl border border-border bg-card p-4">
++        <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
++          Checklist
++        </h2>
++        <ul className="mt-3 space-y-1.5">
++          {checklist.items.map((item) => (
++            <li key={item.code} className="flex items-start gap-2 text-sm">
++              {item.ok ? (
++                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
++              ) : (
++                <Circle
++                  className={cn(
++                    "mt-0.5 h-4 w-4 shrink-0",
++                    item.required ? "text-destructive" : "text-muted-foreground",
++                  )}
++                  aria-hidden="true"
++                />
++              )}
++              <span className={item.ok ? "text-foreground/70" : "text-foreground/90"}>
++                {item.label}
++                {item.hint && !item.ok ? (
++                  <span className="ml-1 text-xs text-muted-foreground">({item.hint})</span>
++                ) : null}
++              </span>
++            </li>
++          ))}
++        </ul>
++      </div>
++
++      <div className="flex flex-wrap items-center gap-3">
++        <button
++          type="button"
++          onClick={() => setShowPreview((value) => !value)}
++          className="rounded-lg border border-border px-4 py-2 text-sm font-medium hover:bg-card"
++        >
++          {showPreview ? "Hide preview" : "Preview"}
++        </button>
++
++        {!readOnly ? (
++          <>
++            <button
++              type="button"
++              onClick={() => void persist(draft, "manual")}
++              className="rounded-lg border border-border px-4 py-2 text-sm font-medium hover:bg-card"
++            >
++              Save draft
++            </button>
++            <button
++              type="button"
++              onClick={submit}
++              disabled={!checklist.canSubmit || isPending}
++              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
++            >
++              {isPending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Send className="h-4 w-4" aria-hidden="true" />}
++              Submit for review
++            </button>
++          </>
++        ) : null}
++
++        {submission.status === "submitted" || submission.status === "changes_requested" ? (
++          <form action={withdrawSubmissionAction}>
++            <input type="hidden" name="id" value={submission.id} />
++            <button
++              type="submit"
++              className="rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground/80 hover:bg-card"
++            >
++              Withdraw
++            </button>
++          </form>
++        ) : null}
++      </div>
++
++      {submitState ? (
++        <div
++          role="status"
++          className={cn(
++            "rounded-lg px-3 py-2 text-sm",
++            submitState.ok
++              ? "border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
++              : "border border-destructive/40 bg-destructive/10 text-destructive",
++          )}
++        >
++          <p>{submitState.message}</p>
++          {submitState.failures?.length ? (
++            <ul className="mt-1 list-disc pl-5 text-xs">
++              {submitState.failures.map((failure) => (
++                <li key={failure}>{failure}</li>
++              ))}
++            </ul>
++          ) : null}
++        </div>
++      ) : null}
++
++      {showPreview ? (
++        <section className="rounded-xl border border-border bg-background p-5">
++          <h2 className="font-display text-lg font-bold">{draft.title || "Untitled"}</h2>
++          <p className="mt-1 text-sm text-muted-foreground">{draft.excerpt}</p>
++          <div className="prose-anime prose prose-invert mt-4 max-w-none prose-sm md:prose-base">
++            <ContributorMarkdown markdown={payload.contentMd} />
++          </div>
++        </section>
++      ) : null}
++    </div>
++  )
++}
++
++function ToolbarButton({
++  label,
++  onClick,
++  disabled,
++  children,
++}: {
++  label: string
++  onClick: () => void
++  disabled?: boolean
++  children: React.ReactNode
++}) {
++  return (
++    <button
++      type="button"
++      onClick={onClick}
++      disabled={disabled}
++      aria-label={label}
++      title={label}
++      className="flex h-8 w-8 items-center justify-center rounded-md border border-border text-foreground/70 hover:bg-card disabled:opacity-40"
++    >
++      {children}
++    </button>
++  )
++}
+diff --git a/lib/contributors/auth.test.ts b/lib/contributors/auth.test.ts
+index 43d936c..f7f891c 100644
+--- a/lib/contributors/auth.test.ts
++++ b/lib/contributors/auth.test.ts
+@@ -14,7 +14,7 @@ const OTHER_HEX_64 = "b".repeat(64)
+ 
+ describe("contributorSessionSecret", () => {
+   it("accepts 64 hex characters", () => {
+-    expect(contributorSessionSecret({ CONTRIBUTOR_SESSION_SECRET: HEX_64 } as NodeJS.ProcessEnv)).toEqual({
++    expect(contributorSessionSecret({ CONTRIBUTOR_SESSION_SECRET: HEX_64 } as unknown as unknown as NodeJS.ProcessEnv)).toEqual({
+       ok: true,
+       secret: HEX_64,
+     })
+@@ -22,31 +22,31 @@ describe("contributorSessionSecret", () => {
+ 
+   it("fails closed in production when the secret is missing", () => {
+     expect(
+-      contributorSessionSecret({ NODE_ENV: "production" } as NodeJS.ProcessEnv),
++      contributorSessionSecret({ NODE_ENV: "production" } as unknown as unknown as NodeJS.ProcessEnv),
+     ).toEqual({ ok: false, reason: "missing" })
+   })
+ 
+   it("fails closed in every environment when the secret is malformed", () => {
+     expect(
+-      contributorSessionSecret({ NODE_ENV: "development", CONTRIBUTOR_SESSION_SECRET: "short" } as NodeJS.ProcessEnv),
++      contributorSessionSecret({ NODE_ENV: "development", CONTRIBUTOR_SESSION_SECRET: "short" } as unknown as unknown as NodeJS.ProcessEnv),
+     ).toEqual({ ok: false, reason: "malformed" })
+     expect(
+       contributorSessionSecret({
+         NODE_ENV: "production",
+         CONTRIBUTOR_SESSION_SECRET: "z".repeat(64),
+-      } as NodeJS.ProcessEnv),
++      } as unknown as unknown as NodeJS.ProcessEnv),
+     ).toEqual({ ok: false, reason: "malformed" })
+   })
+ 
+   it("allows a documented dev fallback outside production only", () => {
+-    const result = contributorSessionSecret({ NODE_ENV: "development" } as NodeJS.ProcessEnv)
++    const result = contributorSessionSecret({ NODE_ENV: "development" } as unknown as unknown as NodeJS.ProcessEnv)
+     expect(result.ok).toBe(true)
+     if (result.ok) expect(result.secret).toContain("dev")
+   })
+ })
+ 
+ describe("contributor session token", () => {
+-  const env = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as NodeJS.ProcessEnv
++  const env = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as unknown as NodeJS.ProcessEnv
+ 
+   it("round-trips and carries id + session version", async () => {
+     const created = await createContributorSessionToken(42, 3, { env, now: 1_000 })
+@@ -76,14 +76,14 @@ describe("contributor session token", () => {
+     if (!created.ok) throw new Error("token not created")
+     expect(
+       await verifyContributorSessionToken(created.token, {
+-        env: { CONTRIBUTOR_SESSION_SECRET: OTHER_HEX_64 } as NodeJS.ProcessEnv,
++        env: { CONTRIBUTOR_SESSION_SECRET: OTHER_HEX_64 } as unknown as NodeJS.ProcessEnv,
+       }),
+     ).toBeNull()
+   })
+ 
+   it("refuses to create a token when production has no secret", async () => {
+     const created = await createContributorSessionToken(42, 1, {
+-      env: { NODE_ENV: "production" } as NodeJS.ProcessEnv,
++      env: { NODE_ENV: "production" } as unknown as NodeJS.ProcessEnv,
+     })
+     expect(created).toEqual({ ok: false, reason: "missing" })
+   })
+@@ -93,20 +93,22 @@ describe("admin and contributor sessions are not interchangeable", () => {
+   const originalSessionSecret = process.env.SESSION_SECRET
+   const originalNodeEnv = process.env.NODE_ENV
+ 
++  const mutableEnv = process.env as Record<string, string | undefined>
++
+   beforeEach(() => {
+-    process.env.SESSION_SECRET = "admin-secret-for-tests"
+-    process.env.NODE_ENV = "test"
++    mutableEnv.SESSION_SECRET = "admin-secret-for-tests"
++    mutableEnv.NODE_ENV = "test"
+   })
+ 
+   afterEach(() => {
+-    if (originalSessionSecret === undefined) delete process.env.SESSION_SECRET
+-    else process.env.SESSION_SECRET = originalSessionSecret
+-    if (originalNodeEnv === undefined) delete process.env.NODE_ENV
+-    else process.env.NODE_ENV = originalNodeEnv
++    if (originalSessionSecret === undefined) delete mutableEnv.SESSION_SECRET
++    else mutableEnv.SESSION_SECRET = originalSessionSecret
++    if (originalNodeEnv === undefined) delete mutableEnv.NODE_ENV
++    else mutableEnv.NODE_ENV = originalNodeEnv
+   })
+ 
+   it("does not accept a contributor cookie as an admin session", async () => {
+-    const contributorEnv = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as NodeJS.ProcessEnv
++    const contributorEnv = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as unknown as NodeJS.ProcessEnv
+     const created = await createContributorSessionToken(7, 1, { env: contributorEnv })
+     if (!created.ok) throw new Error("token not created")
+ 
+@@ -118,7 +120,7 @@ describe("admin and contributor sessions are not interchangeable", () => {
+     const adminToken = await createSessionToken("support@otakunaija.name.ng")
+     expect(
+       await verifyContributorSessionToken(adminToken, {
+-        env: { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as NodeJS.ProcessEnv,
++        env: { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as unknown as NodeJS.ProcessEnv,
+       }),
+     ).toBeNull()
+   })
+@@ -126,16 +128,17 @@ describe("admin and contributor sessions are not interchangeable", () => {
+   it("does not accept a contributor token even when it is signed with the admin secret", async () => {
+     // Craft a token whose HMAC would verify under SESSION_SECRET but whose
+     // payload is a contributor payload: the `typ` check must still reject it.
+-    const previous = process.env.SESSION_SECRET
+-    process.env.SESSION_SECRET = HEX_64
++    const mutable = process.env as Record<string, string | undefined>
++    const previous = mutable.SESSION_SECRET
++    mutable.SESSION_SECRET = HEX_64
+     try {
+-      const env = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as NodeJS.ProcessEnv
++      const env = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as unknown as NodeJS.ProcessEnv
+       const created = await createContributorSessionToken(9, 1, { env })
+       if (!created.ok) throw new Error("token not created")
+       // Same key, same HMAC, but the payload has no `email`: still refused.
+       expect(await verifySessionToken(created.token)).toBeNull()
+     } finally {
+-      process.env.SESSION_SECRET = previous
++      mutable.SESSION_SECRET = previous
+     }
+   })
+ })
+diff --git a/lib/contributors/checklist.test.ts b/lib/contributors/checklist.test.ts
+new file mode 100644
+index 0000000..e817c28
+--- /dev/null
++++ b/lib/contributors/checklist.test.ts
+@@ -0,0 +1,67 @@
++import { describe, expect, it } from "vitest"
++import { buildChecklist, failedItemLabels } from "./checklist"
++
++const BODY = Array.from({ length: 320 }, (_, index) => `word${index}`).join(" ")
++
++const VALID = {
++  title: "A real headline about an anime",
++  excerpt: "x".repeat(150),
++  category: "News",
++  tags: ["anime"],
++  coverImage: "https://res.cloudinary.com/demo/image/upload/a.jpg",
++  coverCredit: "Art: Studio / Publisher",
++  contentMd: BODY,
++  sources: [{ url: "https://example.com/report", label: "Report" }],
++  categoryIsNews: true,
++  imageHosts: ["res.cloudinary.com"],
++}
++
++describe("buildChecklist", () => {
++  it("passes a complete news submission", () => {
++    const result = buildChecklist(VALID)
++    expect(result.canSubmit).toBe(true)
++    expect(result.wordCount).toBe(320)
++  })
++
++  it("blocks a short body", () => {
++    const result = buildChecklist({ ...VALID, contentMd: "Too short." })
++    expect(result.canSubmit).toBe(false)
++    expect(failedItemLabels(result)).toContain("At least 300 words")
++  })
++
++  it("requires a source for news but not for a review", () => {
++    const news = buildChecklist({ ...VALID, sources: [] })
++    expect(news.canSubmit).toBe(false)
++
++    const review = buildChecklist({ ...VALID, category: "Reviews", categoryIsNews: false, sources: [] })
++    expect(review.canSubmit).toBe(true)
++  })
++
++  it("requires a cover image and a credit", () => {
++    expect(buildChecklist({ ...VALID, coverImage: "" }).canSubmit).toBe(false)
++    expect(buildChecklist({ ...VALID, coverCredit: "" }).canSubmit).toBe(false)
++  })
++
++  it("enforces the excerpt window", () => {
++    expect(buildChecklist({ ...VALID, excerpt: "x".repeat(80) }).canSubmit).toBe(false)
++    expect(buildChecklist({ ...VALID, excerpt: "x".repeat(260) }).canSubmit).toBe(false)
++  })
++
++  it("blocks hotlinked images and javascript: links", () => {
++    const hotlink = buildChecklist({ ...VALID, contentMd: `${BODY}\n\n![x](https://other-host.example/x.png)` })
++    expect(hotlink.canSubmit).toBe(false)
++
++    const js = buildChecklist({ ...VALID, contentMd: `${BODY}\n\n[x](javascript:alert(1))` })
++    expect(js.canSubmit).toBe(false)
++  })
++
++  it("blocks more than two external links", () => {
++    const body = `${BODY}\n\n[a](https://a.example) [b](https://b.example) [c](https://c.example)`
++    expect(buildChecklist({ ...VALID, contentMd: body }).canSubmit).toBe(false)
++  })
++
++  it("does not count internal links as external", () => {
++    const body = `${BODY}\n\n[a](/blog/x) [b](/blog/y) [c](/blog/z)`
++    expect(buildChecklist({ ...VALID, contentMd: body }).canSubmit).toBe(true)
++  })
++})
+diff --git a/lib/contributors/checklist.ts b/lib/contributors/checklist.ts
+new file mode 100644
+index 0000000..b2c9046
+--- /dev/null
++++ b/lib/contributors/checklist.ts
+@@ -0,0 +1,143 @@
++/**
++ * The submit checklist. One function used by the editor UI (to enable or
++ * disable the button) and by the server action (to refuse an invalid submit),
++ * so the two can never disagree.
++ */
++
++import {
++  BODY_MAX_EXTERNAL_LINKS,
++  BODY_MIN_WORDS,
++  COVER_CREDIT_MAX,
++  EXCERPT_MAX,
++  EXCERPT_MIN,
++  TAGS_MAX,
++} from "./constants"
++import { countWords } from "./words"
++import { scanContributorMarkdown } from "./markdown"
++
++export type ChecklistInput = {
++  title: string
++  excerpt: string
++  category: string
++  tags: string[]
++  coverImage: string
++  coverCredit: string
++  contentMd: string
++  sources: { url: string; label: string }[]
++  /** "News" needs a source link. */
++  categoryIsNews: boolean
++  siteHost?: string
++  /** Our image hosts, computed on the server and passed down. */
++  imageHosts?: string[]
++}
++
++export type ChecklistItem = {
++  code: string
++  label: string
++  ok: boolean
++  required: boolean
++  hint?: string
++}
++
++export type ChecklistResult = { items: ChecklistItem[]; canSubmit: boolean; wordCount: number }
++
++export function buildChecklist(input: ChecklistInput): ChecklistResult {
++  const wordCount = countWords(input.contentMd)
++  const scan = scanContributorMarkdown(input.contentMd, {
++    siteHost: input.siteHost,
++    imageHosts: input.imageHosts,
++  })
++  const excerptLength = input.excerpt.trim().length
++  const hasSource = input.sources.some((source) => /^https?:\/\/\S+$/i.test(source.url.trim()))
++
++  const items: ChecklistItem[] = [
++    {
++      code: "title",
++      label: "A title",
++      ok: input.title.trim().length >= 8,
++      required: true,
++      hint: "At least 8 characters. Say what happened.",
++    },
++    {
++      code: "words",
++      label: `At least ${BODY_MIN_WORDS} words`,
++      ok: wordCount >= BODY_MIN_WORDS,
++      required: true,
++      hint: `${wordCount} so far`,
++    },
++    {
++      code: "excerpt",
++      label: `Excerpt between ${EXCERPT_MIN} and ${EXCERPT_MAX} characters`,
++      ok: excerptLength >= EXCERPT_MIN && excerptLength <= EXCERPT_MAX,
++      required: true,
++      hint: `${excerptLength} characters`,
++    },
++    {
++      code: "category",
++      label: "A category",
++      ok: input.category.trim().length > 0,
++      required: true,
++    },
++    {
++      code: "cover",
++      label: "A cover image",
++      ok: input.coverImage.trim().length > 0,
++      required: true,
++      hint: "Upload it with the button, do not paste a link.",
++    },
++    {
++      code: "credit",
++      label: "A cover credit line",
++      ok: input.coverCredit.trim().length > 0 && input.coverCredit.length <= COVER_CREDIT_MAX,
++      required: true,
++      hint: "For example: Art: Studio Name / Publisher",
++    },
++    {
++      code: "sources",
++      label: input.categoryIsNews ? "At least one source link (required for news)" : "A source link (recommended)",
++      ok: hasSource,
++      required: input.categoryIsNews,
++      hint: "Paste the original announcement or report.",
++    },
++    {
++      code: "tags",
++      label: `No more than ${TAGS_MAX} tags`,
++      ok: input.tags.length <= TAGS_MAX,
++      required: true,
++    },
++    {
++      code: "external_links",
++      label: `No more than ${BODY_MAX_EXTERNAL_LINKS} external links in the body`,
++      ok: scan.externalLinks.length <= BODY_MAX_EXTERNAL_LINKS,
++      required: true,
++      hint: `${scan.externalLinks.length} found`,
++    },
++    {
++      code: "safe_links",
++      label: "No javascript: or data: links",
++      ok: scan.unsafeLinks.length === 0,
++      required: true,
++      hint: scan.unsafeLinks.length ? scan.unsafeLinks[0] : undefined,
++    },
++    {
++      code: "images",
++      label: "Images uploaded to OtakuNaija only",
++      ok: scan.hotlinkedImages.length === 0,
++      required: true,
++      hint: scan.hotlinkedImages.length
++        ? `Paste-free: upload ${scan.hotlinkedImages[0]} with the image button`
++        : undefined,
++    },
++  ]
++
++  return {
++    items,
++    canSubmit: items.every((item) => !item.required || item.ok),
++    wordCount,
++  }
++}
++
++/** Short human labels for the items that failed, for a server-side error message. */
++export function failedItemLabels(result: ChecklistResult): string[] {
++  return result.items.filter((item) => item.required && !item.ok).map((item) => item.label)
++}
+diff --git a/lib/contributors/images.test.ts b/lib/contributors/images.test.ts
+new file mode 100644
+index 0000000..9e4c149
+--- /dev/null
++++ b/lib/contributors/images.test.ts
+@@ -0,0 +1,72 @@
++import { describe, expect, it } from "vitest"
++import {
++  firstHotlinkedImage,
++  isOurImageUrl,
++  extractMarkdownImageUrls,
++  sniffImage,
++  contributorUploadFolder,
++} from "./images"
++
++const ENV = {
++  CLOUDINARY_CLOUD_NAME: "otakunaija",
++  R2_PUBLIC_URL: "https://media.otakunaija.name.ng",
++} as unknown as NodeJS.ProcessEnv
++
++const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])
++const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
++const webp = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP")])
++const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
++
++describe("sniffImage", () => {
++  it("recognises jpeg, png and webp by their bytes", () => {
++    expect(sniffImage(jpeg)?.mime).toBe("image/jpeg")
++    expect(sniffImage(png)?.mime).toBe("image/png")
++    expect(sniffImage(webp)?.mime).toBe("image/webp")
++  })
++
++  it("refuses svg and anything else", () => {
++    expect(sniffImage(svg)).toBeNull()
++    expect(sniffImage(Buffer.from("GIF89a"))).toBeNull()
++    expect(sniffImage(Buffer.alloc(0))).toBeNull()
++  })
++})
++
++describe("isOurImageUrl", () => {
++  it("accepts our cloudinary cloud and our R2 host", () => {
++    expect(isOurImageUrl("https://res.cloudinary.com/otakunaija/image/upload/a.jpg", ENV)).toBe(true)
++    expect(isOurImageUrl("https://media.otakunaija.name.ng/a.jpg", ENV)).toBe(true)
++  })
++
++  it("rejects another cloudinary account, other hosts, http and data URLs", () => {
++    expect(isOurImageUrl("https://res.cloudinary.com/someoneelse/image/upload/a.jpg", ENV)).toBe(false)
++    expect(isOurImageUrl("https://evil.example/a.jpg", ENV)).toBe(false)
++    expect(isOurImageUrl("http://res.cloudinary.com/otakunaija/a.jpg", ENV)).toBe(false)
++    expect(isOurImageUrl("data:image/png;base64,AAAA", ENV)).toBe(false)
++    expect(isOurImageUrl(null, ENV)).toBe(false)
++  })
++})
++
++describe("markdown image extraction", () => {
++  const markdown = [
++    "Text with an image ![alt text](https://res.cloudinary.com/otakunaija/image/upload/a.jpg)",
++    "and a hotlink ![x](https://other.example/b.png \"title\")",
++    "and a link [not an image](https://example.com/page)",
++  ].join("\n")
++
++  it("finds every image and ignores plain links", () => {
++    const urls = extractMarkdownImageUrls(markdown)
++    expect(urls).toHaveLength(2)
++    expect(urls[1]).toBe("https://other.example/b.png")
++  })
++
++  it("returns the first hotlinked image", () => {
++    expect(firstHotlinkedImage(markdown, ENV)).toBe("https://other.example/b.png")
++    expect(firstHotlinkedImage("![x](https://res.cloudinary.com/otakunaija/a.jpg)", ENV)).toBeNull()
++  })
++})
++
++describe("contributorUploadFolder", () => {
++  it("keeps each contributor's uploads together", () => {
++    expect(contributorUploadFolder(12, "cover")).toBe("otakunaija/contributors/12/cover")
++  })
++})
+diff --git a/lib/contributors/limits.test.ts b/lib/contributors/limits.test.ts
+new file mode 100644
+index 0000000..271d416
+--- /dev/null
++++ b/lib/contributors/limits.test.ts
+@@ -0,0 +1,36 @@
++import { describe, expect, it } from "vitest"
++import { checkSubmissionLimits } from "./limits"
++import { SUBMISSION_LIMITS } from "./constants"
++
++describe("checkSubmissionLimits", () => {
++  it("allows a new contributor with a free queue", () => {
++    const verdict = checkSubmissionLimits(0, { waiting: 0, day: 0, week: 0 })
++    expect(verdict.allowed).toBe(true)
++    if (verdict.allowed) expect(verdict.remaining.waiting).toBe(SUBMISSION_LIMITS[0].waiting)
++  })
++
++  it("blocks a level 0 contributor at two waiting submissions", () => {
++    const verdict = checkSubmissionLimits(0, { waiting: 2, day: 2, week: 2 })
++    expect(verdict).toMatchObject({ allowed: false, reason: "waiting" })
++  })
++
++  it("blocks the daily limit before the waiting limit", () => {
++    const verdict = checkSubmissionLimits(0, { waiting: 1, day: 3, week: 3 })
++    expect(verdict).toMatchObject({ allowed: false, reason: "day" })
++  })
++
++  it("blocks the weekly limit", () => {
++    const verdict = checkSubmissionLimits(0, { waiting: 1, day: 1, week: 10 })
++    expect(verdict).toMatchObject({ allowed: false, reason: "week" })
++  })
++
++  it("gives a proven contributor a bigger queue", () => {
++    expect(checkSubmissionLimits(1, { waiting: 3, day: 0, week: 0 }).allowed).toBe(true)
++    expect(checkSubmissionLimits(1, { waiting: 5, day: 0, week: 0 }).allowed).toBe(false)
++  })
++
++  it("gives a trusted contributor ten slots", () => {
++    expect(checkSubmissionLimits(2, { waiting: 9, day: 0, week: 0 }).allowed).toBe(true)
++    expect(checkSubmissionLimits(2, { waiting: 10, day: 0, week: 0 }).allowed).toBe(false)
++  })
++})
+diff --git a/lib/contributors/limits.ts b/lib/contributors/limits.ts
+new file mode 100644
+index 0000000..8c9380c
+--- /dev/null
++++ b/lib/contributors/limits.ts
+@@ -0,0 +1,42 @@
++/**
++ * Submission limits by trust level. Pure, so the numbers are testable and the
++ * dashboard can explain them without a query.
++ */
++
++import { SUBMISSION_LIMITS, type TrustLevel } from "./constants"
++import type { SubmissionCounts } from "./repo"
++
++export type LimitVerdict =
++  | { allowed: true; remaining: { waiting: number; day: number; week: number } }
++  | { allowed: false; reason: "waiting" | "day" | "week"; message: string }
++
++export function checkSubmissionLimits(level: TrustLevel, counts: SubmissionCounts): LimitVerdict {
++  const limits = SUBMISSION_LIMITS[level]
++  const remaining = {
++    waiting: Math.max(0, limits.waiting - counts.waiting),
++    day: Math.max(0, limits.perDay - counts.day),
++    week: Math.max(0, limits.perWeek - counts.week),
++  }
++  if (counts.waiting >= limits.waiting) {
++    return {
++      allowed: false,
++      reason: "waiting",
++      message: `You already have ${limits.waiting} submission${limits.waiting === 1 ? "" : "s"} waiting for review.`,
++    }
++  }
++  if (counts.day >= limits.perDay) {
++    return {
++      allowed: false,
++      reason: "day",
++      message: `You have reached the daily limit of ${limits.perDay} submissions.`,
++    }
++  }
++  if (counts.week >= limits.perWeek) {
++    return {
++      allowed: false,
++      reason: "week",
++      message: `You have reached the weekly limit of ${limits.perWeek} submissions.`,
++    }
++  }
++  return { allowed: true, remaining }
++}
+diff --git a/lib/contributors/markdown.ts b/lib/contributors/markdown.ts
+new file mode 100644
+index 0000000..3888546
+--- /dev/null
++++ b/lib/contributors/markdown.ts
+@@ -0,0 +1,246 @@
++/**
++ * Contributor markdown: sanitised at publish time AND at render time.
++ *
++ * Two layers, on purpose:
++ *
++ *  1. Publish time — `sanitizeContributorMarkdown()` runs when a submission is
++ *     saved for publishing. It removes raw HTML, unsafe URLs and hotlinked
++ *     images, so the text stored in `posts.content` is already clean.
++ *
++ *  2. Render time — `ContributorMarkdown` renders with raw HTML DISABLED (no
++ *     rehype-raw) plus `rehype-sanitize` with an explicit allow-list and a host
++ *     check on images. Even if a row was written by an older build, or edited
++ *     directly in SQL, it cannot inject script.
++ *
++ * The public blog keeps its existing pipeline for posts without a
++ * `contributor_id`; only contributor-origin posts use this one.
++ */
++
++import { defaultSchema } from "rehype-sanitize"
++
++// ---------------------------------------------------------------------------
++// URL and entity helpers
++// ---------------------------------------------------------------------------
++
++/** Decodes the entities that can hide a protocol ("&#106;avascript:"). */
++export function decodeHtmlEntities(value: string): string {
++  return value
++    .replace(/&#x([0-9a-f]+);?/gi, (_match, hex: string) => {
++      const code = Number.parseInt(hex, 16)
++      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ""
++    })
++    .replace(/&#(\d+);?/g, (_match, dec: string) => {
++      const code = Number.parseInt(dec, 10)
++      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ""
++    })
++    .replace(/&colon;/gi, ":")
++    .replace(/&sol;/gi, "/")
++    .replace(/&NewLine;/gi, "")
++    .replace(/&Tab;/gi, "")
++    .replace(/&amp;/gi, "&")
++}
++
++const SAFE_PROTOCOLS = ["http:", "https:", "mailto:"]
++
++/** True for https/mailto and site-relative paths; false for javascript:/data:. */
++export function isSafeHref(rawHref: string): boolean {
++  const href = decodeHtmlEntities(rawHref).trim()
++  if (!href) return false
++  // Control characters and whitespace inside the scheme are a classic bypass.
++  const compact = href.replace(/[\u0000-\u0020\u007f-\u009f]/g, "")
++  if (/^(javascript|data|vbscript|file|blob):/i.test(compact)) return false
++  if (compact.startsWith("//")) return false
++  if (compact.startsWith("/")) return true
++  if (compact.startsWith("#")) return true
++  try {
++    const url = new URL(compact)
++    return SAFE_PROTOCOLS.includes(url.protocol)
++  } catch {
++    return false
++  }
++}
++
++/** True when a link points outside our site. */
++export function isExternalHref(rawHref: string, siteHost = "otakunaija.name.ng"): boolean {
++  const href = decodeHtmlEntities(rawHref).trim()
++  if (href.startsWith("/") || href.startsWith("#")) return false
++  try {
++    const url = new URL(href)
++    const host = url.hostname.toLowerCase().replace(/^www\./, "")
++    return host !== siteHost.replace(/^www\./, "")
++  } catch {
++    return false
++  }
++}
++
++// ---------------------------------------------------------------------------
++// Raw HTML removal (publish time)
++// ---------------------------------------------------------------------------
++
++/**
++ * Removes raw HTML from contributor markdown.
++ *
++ * `<script>` and `<style>` lose their content too (removing only the tags would
++ * leave the payload as visible text or, worse, as a live `<` sequence). Every
++ * other tag is removed but its inner text is kept, because people legitimately
++ * write `<b>` by accident.
++ *
++ * Markdown autolinks (`<https://example.com>`, `<mailto:a@b.c>`) are NOT HTML
++ * and are preserved.
++ */
++export function stripRawHtml(markdown: string): string {
++  let out = markdown
++  // Comments first: they can hide markup from the tag matcher.
++  out = out.replace(/<!--[\s\S]*?-->/g, "")
++  // Elements whose content must go with the tag.
++  out = out.replace(/<(script|style|iframe|object|embed|noscript|template|svg|math)\b[\s\S]*?<\/\1\s*>/gi, "")
++  // Unclosed dangerous opening tags.
++  out = out.replace(/<\/?(script|style|iframe|object|embed|noscript|template|svg|math)\b[^>]*>/gi, "")
++  // Remaining tags, except markdown autolinks.
++  out = out.replace(/<(\/?)([a-zA-Z][^>]*)>/g, (match, slash: string, rest: string) => {
++    if (!slash && /^(https?:\/\/|mailto:)/i.test(rest)) return match
++    return ""
++  })
++  return out
++}
++
++// ---------------------------------------------------------------------------
++// Markdown scanning (checklist + submit validation)
++// ---------------------------------------------------------------------------
++
++export type MarkdownLink = { text: string; href: string; isImage: boolean }
++
++/** Every link and image in the markdown, in document order. */
++export function extractMarkdownLinks(markdown: string): MarkdownLink[] {
++  const links: MarkdownLink[] = []
++  const imageRe = /!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g
++  let match: RegExpExecArray | null
++  while ((match = imageRe.exec(markdown)) !== null) {
++    links.push({ text: match[1] ?? "", href: match[2] ?? "", isImage: true })
++  }
++  const withoutImages = markdown.replace(imageRe, " ")
++  const linkRe = /\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g
++  while ((match = linkRe.exec(withoutImages)) !== null) {
++    links.push({ text: match[1] ?? "", href: match[2] ?? "", isImage: false })
++  }
++  // Bare autolinks.
++  const autoRe = /<((?:https?:\/\/|mailto:)[^>\s]+)>/g
++  while ((match = autoRe.exec(withoutImages)) !== null) {
++    links.push({ text: match[1] ?? "", href: match[1] ?? "", isImage: false })
++  }
++  return links
++}
++
++export type MarkdownScan = {
++  unsafeLinks: string[]
++  hotlinkedImages: string[]
++  externalLinks: string[]
++  hasRawHtml: boolean
++}
++
++/** Hosts images may come from. Passed in explicitly so the client bundle does
++ *  not depend on server-only env vars (R2_PUBLIC_URL is not public). */
++export const DEFAULT_IMAGE_HOSTS = ["res.cloudinary.com"]
++
++export function scanContributorMarkdown(
++  markdown: string,
++  options: { siteHost?: string; imageHosts?: string[] } = {},
++): MarkdownScan {
++  const links = extractMarkdownLinks(markdown)
++  const hosts = options.imageHosts ?? DEFAULT_IMAGE_HOSTS
++  const unsafeLinks: string[] = []
++  const hotlinkedImages: string[] = []
++  const externalLinks: string[] = []
++
++  for (const link of links) {
++    if (!isSafeHref(link.href)) {
++      unsafeLinks.push(link.href)
++      continue
++    }
++    if (link.isImage) {
++      let host: string | null = null
++      try {
++        host = new URL(decodeHtmlEntities(link.href)).hostname.toLowerCase()
++      } catch {
++        host = null
++      }
++      if (!host || !hosts.includes(host)) hotlinkedImages.push(link.href)
++      continue
++    }
++    if (isExternalHref(link.href, options.siteHost)) externalLinks.push(link.href)
++  }
++
++  return {
++    unsafeLinks,
++    hotlinkedImages,
++    externalLinks,
++    hasRawHtml: stripRawHtml(markdown) !== markdown,
++  }
++}
++
++/**
++ * The publish-time sanitiser. Raw HTML goes, unsafe links lose their target
++ * (the text stays), and hotlinked images are removed entirely (an image with no
++ * source is noise).
++ */
++export function sanitizeContributorMarkdown(
++  markdown: string,
++  imageHosts: string[] = DEFAULT_IMAGE_HOSTS,
++): string {
++  let out = stripRawHtml(markdown)
++
++  // Images: drop any whose host is not ours.
++  out = out.replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (match, alt: string, href: string) => {
++    let host: string | null = null
++    try {
++      host = new URL(decodeHtmlEntities(href)).hostname.toLowerCase()
++    } catch {
++      host = null
++    }
++    if (!host || !imageHosts.includes(host)) return ""
++    return match
++  })
++
++  // Links with an unsafe target: keep the words, drop the link.
++  out = out.replace(/\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (match, text: string, href: string) => {
++    if (isSafeHref(href)) return match
++    return text
++  })
++
++  // Bare unsafe autolinks (rare, but cheap to cover).
++  out = out.replace(/<(?!https?:\/\/|mailto:)([^>\s]+)>/g, "$1")
++
++  return out.replace(/\n{4,}/g, "\n\n\n").trim()
++}
++
++// ---------------------------------------------------------------------------
++// Render-time allow-list
++// ---------------------------------------------------------------------------
++
++/**
++ * rehype-sanitize schema for contributor content.
++ *
++ * Starts from the library's default (which already excludes script, iframe,
++ * style, svg, form elements and event handlers) and tightens the two things
++ * that matter: link protocols and image sources.
++ */
++// The schema shape is the library's own; typing it locally keeps the build from
++// depending on a transitive type package.
++type SanitizeSchema = typeof defaultSchema
++export const contributorSanitizeSchema: SanitizeSchema = {
++  ...defaultSchema,
++  protocols: {
++    ...defaultSchema.protocols,
++    href: ["http", "https", "mailto"],
++    src: ["https"],
++  },
++  attributes: {
++    ...defaultSchema.attributes,
++    a: [...(defaultSchema.attributes?.a ?? []), "href", "title"],
++    img: ["src", "alt", "title"],
++    code: [...(defaultSchema.attributes?.code ?? []), ["className", /^language-./]],
++  },
++  // Anything not listed here is stripped, including raw HTML elements that
++  // somehow survived publish-time cleaning.
++  strip: [...(defaultSchema.strip ?? []), "script", "style", "iframe", "object", "embed", "form", "input", "svg"],
++}
+diff --git a/lib/contributors/repo.ts b/lib/contributors/repo.ts
+index 5a803b3..5477a78 100644
+--- a/lib/contributors/repo.ts
++++ b/lib/contributors/repo.ts
+@@ -13,6 +13,9 @@
+ import { sql } from "@/lib/db"
+ import type { ContributorSession } from "./auth"
+ import { CONTRIBUTOR_TERMS_VERSION, type TrustLevel } from "./constants"
++import { countWords } from "./words"
++
++export { countWords }
+ 
+ export type ContributorRow = {
+   id: number
+@@ -532,16 +535,6 @@ export async function listSubmissionEvents(submissionId: number): Promise<Submis
+   return rows
+ }
+ 
+-export function countWords(markdown: string): number {
+-  return markdown
+-    .replace(/```[\s\S]*?```/g, " ")
+-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+-    .replace(/[#>*_`~-]/g, " ")
+-    .split(/\s+/)
+-    .filter((token) => /[a-zA-Z0-9]/.test(token)).length
+-}
+-
+ /** Loads the contributor behind a verified session and enforces status + version. */
+ export async function contributorForSession(session: ContributorSession): Promise<ContributorRow | null> {
+   const contributor = await getContributorById(session.cid)
+@@ -553,3 +546,123 @@ export async function contributorForSession(session: ContributorSession): Promis
+ 
+ /** The terms version currently in force, re-exported so callers need one import. */
+ export const CURRENT_TERMS_VERSION = CONTRIBUTOR_TERMS_VERSION
++
++// ---------------------------------------------------------------------------
++// Cross-checks used by the originality report
++// ---------------------------------------------------------------------------
++
++export type SimilarityCandidateRow = {
++  kind: "post" | "submission"
++  id: number
++  title: string
++  body: string
++}
++
++/**
++ * The candidate set for the duplicate check: the most recent posts and the most
++ * recent submitted/approved submissions, capped so a submit stays fast.
++ */
++export async function loadSimilarityCandidates(excludeSubmissionId: number): Promise<SimilarityCandidateRow[]> {
++  const posts = (await sql`
++    SELECT id, title, content AS body
++      FROM posts
++     ORDER BY published_at DESC
++     LIMIT 400
++  `) as unknown as { id: number; title: string; body: string }[]
++  const submissions = (await sql`
++    SELECT id, title, content_md AS body
++      FROM contributor_submissions
++     WHERE id <> ${excludeSubmissionId}
++       AND status IN ('submitted', 'approved', 'changes_requested')
++     ORDER BY COALESCE(submitted_at, updated_at) DESC
++     LIMIT 400
++  `) as unknown as { id: number; title: string; body: string }[]
++
++  return [
++    ...posts.map((row) => ({ kind: "post" as const, id: row.id, title: row.title, body: row.body ?? "" })),
++    ...submissions.map((row) => ({ kind: "submission" as const, id: row.id, title: row.title, body: row.body ?? "" })),
++  ]
++}
++
++/** A live post that belongs to this contributor (for the "edit my post" flow). */
++export async function getContributorPost(
++  postId: number,
++  contributorId: number,
++): Promise<{
++  id: number
++  slug: string
++  title: string
++  excerpt: string
++  content: string
++  category: string
++  tags: string[] | null
++  cover_image: string | null
++  published_at: string
++} | null> {
++  const rows = (await sql`
++    SELECT id, slug, title, excerpt, content, category, tags, cover_image, published_at
++      FROM posts
++     WHERE id = ${postId} AND contributor_id = ${contributorId}
++     LIMIT 1
++  `) as unknown as {
++    id: number
++    slug: string
++    title: string
++    excerpt: string
++    content: string
++    category: string
++    tags: string[] | null
++    cover_image: string | null
++    published_at: string
++  }[]
++  return rows[0] ?? null
++}
++
++/** Live posts by a contributor, newest first (dashboard + author page). */
++export async function listContributorPosts(
++  contributorId: number,
++  options: { limit?: number; offset?: number } = {},
++): Promise<
++  { id: number; slug: string; title: string; excerpt: string; category: string; cover_image: string | null; published_at: string; read_time: number; views: number }[]
++> {
++  const limit = options.limit ?? 20
++  const offset = options.offset ?? 0
++  const rows = (await sql`
++    SELECT id, slug, title, excerpt, category, cover_image, published_at, read_time, views
++      FROM posts
++     WHERE contributor_id = ${contributorId}
++     ORDER BY published_at DESC
++     LIMIT ${limit} OFFSET ${offset}
++  `) as unknown as {
++    id: number
++    slug: string
++    title: string
++    excerpt: string
++    category: string
++    cover_image: string | null
++    published_at: string
++    read_time: number
++    views: number
++  }[]
++  return rows
++}
++
++export async function countContributorPosts(contributorId: number): Promise<number> {
++  const rows = (await sql`
++    SELECT COUNT(*)::int AS count FROM posts WHERE contributor_id = ${contributorId}
++  `) as unknown as { count: number }[]
++  return rows[0]?.count ?? 0
++}
++
++/** A pending edit proposal for a live post, if one exists. */
++export async function findPendingEdit(contributorId: number, postId: number): Promise<SubmissionRow | null> {
++  const rows = (await sql`
++    SELECT * FROM contributor_submissions
++     WHERE contributor_id = ${contributorId}
++       AND post_id = ${postId}
++       AND status IN ('draft', 'submitted', 'changes_requested')
++     ORDER BY updated_at DESC
++     LIMIT 1
++  `) as unknown as SubmissionRow[]
++  return rows[0] ?? null
++}
+diff --git a/lib/contributors/similarity.test.ts b/lib/contributors/similarity.test.ts
+new file mode 100644
+index 0000000..cd0a576
+--- /dev/null
++++ b/lib/contributors/similarity.test.ts
+@@ -0,0 +1,108 @@
++import { describe, expect, it } from "vitest"
++import {
++  detectPatterns,
++  estimateJaccard,
++  findDuplicates,
++  jaccard,
++  minhashSignature,
++  shingles,
++  sourceCopyScore,
++  titleSimilarity,
++} from "./similarity"
++
++const ARTICLE =
++  "The second season of the anime was announced on Friday by the studio, with a " +
++  "teaser that confirms the main cast is returning. The broadcast is scheduled for " +
++  "next spring, and the studio said the staff list is largely unchanged. Fans had " +
++  "been waiting since the first season ended with an open ending that never " +
++  "resolved the central mystery of the story."
++
++describe("titleSimilarity", () => {
++  it("flags a near-identical title and ignores an unrelated one", () => {
++    const a = "Jujutsu Kaisen season 3 announced for spring"
++    const b = "Jujutsu Kaisen Season 3 Announced For Spring!"
++    const c = "One Piece film review: a good time at sea"
++    expect(titleSimilarity(a, b)).toBeGreaterThan(0.7)
++    expect(titleSimilarity(a, c)).toBeLessThan(0.3)
++  })
++})
++
++describe("minhash", () => {
++  it("estimates Jaccard within a reasonable error", () => {
++    const a = shingles(ARTICLE)
++    const b = shingles(`${ARTICLE} An extra sentence about the director.`)
++    const exact = jaccard(a, b)
++    const estimate = estimateJaccard(minhashSignature(a), minhashSignature(b))
++    expect(Math.abs(exact - estimate)).toBeLessThan(0.12)
++  })
++
++  it("gives identical documents a similarity of 1", () => {
++    const a = shingles(ARTICLE)
++    expect(estimateJaccard(minhashSignature(a), minhashSignature(a))).toBe(1)
++  })
++})
++
++describe("findDuplicates", () => {
++  it("finds a body that was already published", () => {
++    const result = findDuplicates(
++      { title: "Season 3 announced", body: ARTICLE },
++      [{ kind: "post", id: 5, title: "Season 3 announced", body: ARTICLE }],
++    )
++    expect(result.titleMatches[0]).toMatchObject({ id: 5, kind: "post" })
++    expect(result.bodyMatches[0]).toMatchObject({ id: 5, kind: "post" })
++  })
++
++  it("does not flag unrelated content", () => {
++    const result = findDuplicates(
++      { title: "A completely different headline", body: ARTICLE },
++      [
++        {
++          kind: "submission",
++          id: 9,
++          title: "Bleach filler episodes ranked",
++          body: "Filler episodes are a strange tradition. Some are good, most are not, and the ranking depends on what you want from the show.",
++        },
++      ],
++    )
++    expect(result.titleMatches).toHaveLength(0)
++    expect(result.bodyMatches).toHaveLength(0)
++  })
++
++  it("skips candidates whose length makes a match impossible", () => {
++    const longBody = ARTICLE.repeat(20)
++    const result = findDuplicates({ title: "x", body: ARTICLE }, [{ kind: "post", id: 1, title: "y", body: longBody }])
++    expect(result.bodyMatches).toHaveLength(0)
++  })
++})
++
++describe("sourceCopyScore", () => {
++  it("scores a pasted source near 1 and an original piece near 0", () => {
++    expect(sourceCopyScore(ARTICLE, ARTICLE)).toBe(1)
++    const original = "A short original review about a film I watched on a rainy afternoon in Lagos, with notes on pacing."
++    expect(sourceCopyScore(original, ARTICLE)).toBeLessThan(0.2)
++  })
++})
++
++describe("detectPatterns", () => {
++  it("flags all caps, link-only and repeated paragraphs", () => {
++    const flags = detectPatterns("THIS IS ALL CAPS AND IT KEEPS GOING FOR A WHILE SO THE RATIO IS CLEAR", [])
++    expect(flags.map((flag) => flag.code)).toContain("all_caps")
++
++    const linkOnly = detectPatterns("Watch here https://example.com/a and https://example.com/b", [
++      { href: "https://example.com/a", isImage: false },
++      { href: "https://example.com/b", isImage: false },
++    ])
++    expect(linkOnly.map((flag) => flag.code)).toContain("link_only")
++
++    const block =
++      "This is a repeated paragraph with enough words to be counted as a block of text that repeats exactly, " +
++      "which is the sort of thing a bulk content farm does when it pads an article to reach a word count."
++    const repeated = detectPatterns(`${block}\n\n${block}`, [])
++    expect(repeated.map((flag) => flag.code)).toContain("repeated_paragraphs")
++  })
++
++  it("stays quiet on a normal article", () => {
++    const flags = detectPatterns(ARTICLE, [])
++    expect(flags).toHaveLength(0)
++  })
++})
+diff --git a/lib/contributors/similarity.ts b/lib/contributors/similarity.ts
+new file mode 100644
+index 0000000..6ef6912
+--- /dev/null
++++ b/lib/contributors/similarity.ts
+@@ -0,0 +1,251 @@
++/**
++ * Originality and duplicate signals.
++ *
++ * These are SIGNALS FOR THE EDITOR, never verdicts. Nothing here rejects a
++ * submission; the report is stored in `contributor_submissions.similarity` and
++ * shown on the review screen.
++ *
++ * Cost, stated plainly: comparing a body against every post ever written is
++ * O(corpus). We avoid that in two ways:
++ *   1. a candidate filter — only the most recent `CANDIDATE_LIMIT` posts and
++ *      submissions are considered, and candidates whose length differs by more
++ *      than 3x are skipped without tokenising;
++ *   2. MinHash — each document is reduced to a 64-value signature, so a
++ *      comparison is 64 integer comparisons instead of a set intersection.
++ * Both run inside the submit action (one request, a few hundred ms on Neon with
++ * a few hundred candidates). There is no background job and no extension
++ * (no pg_trgm), so it works on a stock Neon database.
++ */
++
++export const CANDIDATE_LIMIT = 400
++export const SHINGLE_SIZE = 5
++export const MINHASH_HASHES = 64
++/** Title trigram Jaccard above this is reported. */
++export const TITLE_FLAG_THRESHOLD = 0.7
++/** Body 5-gram Jaccard above this is reported. */
++export const BODY_FLAG_THRESHOLD = 0.45
++
++const STOP_WORDS = new Set([
++  "the", "a", "an", "and", "or", "but", "of", "to", "in", "on", "for", "with", "is", "are", "was",
++  "were", "be", "been", "it", "its", "this", "that", "as", "at", "by", "from", "his", "her", "their",
++  "you", "your", "we", "our", "they", "he", "she", "not", "no", "so", "if", "than", "then", "into",
++])
++
++/** Lower-cased words, markdown syntax and punctuation removed. */
++export function normaliseWords(text: string): string[] {
++  return text
++    .replace(/```[\s\S]*?```/g, " ")
++    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
++    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
++    .replace(/<[^>]+>/g, " ")
++    .replace(/[#>*_`~|]/g, " ")
++    .toLowerCase()
++    .replace(/[^a-z0-9\s']/g, " ")
++    .split(/\s+/)
++    .filter((word) => word.length > 1)
++}
++
++/** Title tokens: words without stop words. */
++export function normaliseTitle(title: string): string[] {
++  return normaliseWords(title).filter((word) => !STOP_WORDS.has(word))
++}
++
++/** Character trigrams of the normalised title, padded so short titles still match. */
++export function titleTrigrams(title: string): Set<string> {
++  const value = ` ${normaliseTitle(title).join(" ")} `
++  const grams = new Set<string>()
++  for (let i = 0; i + 3 <= value.length; i += 1) grams.add(value.slice(i, i + 3))
++  return grams
++}
++
++export function jaccard(a: Set<string>, b: Set<string>): number {
++  if (a.size === 0 && b.size === 0) return 1
++  if (a.size === 0 || b.size === 0) return 0
++  const [small, large] = a.size <= b.size ? [a, b] : [b, a]
++  let intersection = 0
++  for (const value of small) if (large.has(value)) intersection += 1
++  return intersection / (a.size + b.size - intersection)
++}
++
++export function titleSimilarity(a: string, b: string): number {
++  return jaccard(titleTrigrams(a), titleTrigrams(b))
++}
++
++/** Word n-grams of the normalised body. */
++export function shingles(text: string, size = SHINGLE_SIZE): Set<string> {
++  const words = normaliseWords(text)
++  const set = new Set<string>()
++  if (words.length < size) {
++    if (words.length > 0) set.add(words.join(" "))
++    return set
++  }
++  for (let i = 0; i + size <= words.length; i += 1) set.add(words.slice(i, i + size).join(" "))
++  return set
++}
++
++function fnv1a(value: string): number {
++  let hash = 0x811c9dc5
++  for (let i = 0; i < value.length; i += 1) {
++    hash ^= value.charCodeAt(i)
++    hash = Math.imul(hash, 0x01000193) >>> 0
++  }
++  return hash >>> 0
++}
++
++/** Deterministic (a, b) pairs for the MinHash permutations. */
++const PERMUTATIONS: { a: number; b: number }[] = Array.from({ length: MINHASH_HASHES }, (_, index) => ({
++  a: (index * 2 + 1) % 4294967291 || 1,
++  b: (index * 2654435761) % 4294967291,
++}))
++
++/** 64-value MinHash signature of a shingle set. */
++export function minhashSignature(set: Set<string>, hashes = MINHASH_HASHES): number[] {
++  const signature = new Array<number>(hashes).fill(0xffffffff)
++  for (const shingle of set) {
++    const base = fnv1a(shingle)
++    for (let i = 0; i < hashes; i += 1) {
++      const perm = PERMUTATIONS[i % PERMUTATIONS.length]
++      const value = ((perm.a * base + perm.b) % 4294967291) >>> 0
++      if (value < signature[i]) signature[i] = value
++    }
++  }
++  return signature
++}
++
++/** Estimated Jaccard from two MinHash signatures. */
++export function estimateJaccard(a: number[], b: number[]): number {
++  const length = Math.min(a.length, b.length)
++  if (length === 0) return 0
++  let equal = 0
++  for (let i = 0; i < length; i += 1) if (a[i] === b[i]) equal += 1
++  return equal / length
++}
++
++export type SimilarityCandidate = {
++  kind: "post" | "submission"
++  id: number
++  title: string
++  /** Plain text (markdown is fine; it is normalised). Omit for a title-only candidate. */
++  body?: string
++}
++
++export type MatchHit = { kind: "post" | "submission"; id: number; title: string; score: number }
++
++/**
++ * Title and body comparison against candidates.
++ * A length filter keeps the expensive tokenising off obvious non-matches.
++ */
++export function findDuplicates(
++  input: { title: string; body: string },
++  candidates: SimilarityCandidate[],
++): { titleMatches: MatchHit[]; bodyMatches: MatchHit[] } {
++  const inputWords = normaliseWords(input.body).length
++  const inputShingles = shingles(input.body)
++  const inputSignature = inputShingles.size > 0 ? minhashSignature(inputShingles) : []
++
++  const titleMatches: MatchHit[] = []
++  const bodyMatches: MatchHit[] = []
++
++  for (const candidate of candidates.slice(0, CANDIDATE_LIMIT)) {
++    const titleScore = titleSimilarity(input.title, candidate.title)
++    if (titleScore >= TITLE_FLAG_THRESHOLD) {
++      titleMatches.push({
++        kind: candidate.kind,
++        id: candidate.id,
++        title: candidate.title,
++        score: Number(titleScore.toFixed(3)),
++      })
++    }
++
++    if (!candidate.body || inputSignature.length === 0) continue
++    const candidateWords = normaliseWords(candidate.body).length
++    if (candidateWords === 0) continue
++    // Cheap length filter: 5-gram Jaccard cannot exceed this bound.
++    const bound = (2 * Math.min(inputWords, candidateWords)) / (inputWords + candidateWords)
++    if (bound < BODY_FLAG_THRESHOLD) continue
++
++    const candidateShingles = shingles(candidate.body)
++    const score =
++      candidateShingles.size <= 400
++        ? jaccard(inputShingles, candidateShingles)
++        : estimateJaccard(inputSignature, minhashSignature(candidateShingles))
++    if (score >= BODY_FLAG_THRESHOLD) {
++      bodyMatches.push({
++        kind: candidate.kind,
++        id: candidate.id,
++        title: candidate.title,
++        score: Number(score.toFixed(3)),
++      })
++    }
++  }
++
++  titleMatches.sort((a, b) => b.score - a.score)
++  bodyMatches.sort((a, b) => b.score - a.score)
++  return { titleMatches: titleMatches.slice(0, 5), bodyMatches: bodyMatches.slice(0, 5) }
++}
++
++/** Overlap between the submitted body and one fetched source document. */
++export function sourceCopyScore(body: string, sourceText: string): number {
++  const bodyShingles = shingles(body)
++  const sourceShingles = shingles(sourceText)
++  if (bodyShingles.size === 0 || sourceShingles.size === 0) return 0
++  if (bodyShingles.size <= 400 && sourceShingles.size <= 400) {
++    return Number(jaccard(bodyShingles, sourceShingles).toFixed(3))
++  }
++  return Number(estimateJaccard(minhashSignature(bodyShingles), minhashSignature(sourceShingles)).toFixed(3))
++}
++
++export type PatternFlag = { code: string; detail: string }
++
++/**
++ * Spam and quality patterns that are cheap to compute and useful to an editor.
++ * None of these is a rejection rule.
++ */
++export function detectPatterns(body: string, links: { href: string; isImage: boolean }[]): PatternFlag[] {
++  const flags: PatternFlag[] = []
++  const words = normaliseWords(body)
++  const rawLetters = body.replace(/[^A-Za-z]/g, "")
++  const upperLetters = body.replace(/[^A-Z]/g, "")
++  const capsRatio = rawLetters.length > 40 ? upperLetters.length / rawLetters.length : 0
++  if (capsRatio > 0.5) {
++    flags.push({ code: "all_caps", detail: `${Math.round(capsRatio * 100)}% of letters are capitals` })
++  }
++
++  const externalLinks = links.filter((link) => !link.isImage && /^https?:\/\//i.test(link.href))
++  if (externalLinks.length > 6) {
++    flags.push({ code: "many_links", detail: `${externalLinks.length} external links` })
++  }
++
++  if (words.length > 0 && externalLinks.length >= 2 && words.length < externalLinks.length * 40) {
++    flags.push({ code: "link_heavy", detail: "most of the body is links" })
++  }
++
++  if (words.length < 40 && externalLinks.length > 0) {
++    flags.push({ code: "link_only", detail: "very short body with a link" })
++  }
++
++  // Repeated paragraphs (the same 30+ word block twice).
++  const paragraphs = body
++    .split(/\n{2,}/)
++    .map((paragraph) => normaliseWords(paragraph).join(" "))
++    .filter((paragraph) => paragraph.split(" ").length >= 30)
++  const seen = new Set<string>()
++  let repeated = 0
++  for (const paragraph of paragraphs) {
++    if (seen.has(paragraph)) repeated += 1
++    seen.add(paragraph)
++  }
++  if (repeated > 0) flags.push({ code: "repeated_paragraphs", detail: `${repeated} repeated block(s)` })
++
++  // Very short sentences, averaged: a common machine-bulk signature.
++  const sentences = body
++    .split(/[.!?]+\s/)
++    .map((sentence) => sentence.trim())
++    .filter(Boolean)
++  if (sentences.length >= 10) {
++    const average = sentences.reduce((sum, sentence) => sum + sentence.split(/\s+/).length, 0) / sentences.length
++    if (average < 5) flags.push({ code: "choppy_sentences", detail: `average ${average.toFixed(1)} words per sentence` })
++  }
++
++  return flags
++}
+diff --git a/lib/contributors/source-fetch.test.ts b/lib/contributors/source-fetch.test.ts
+new file mode 100644
+index 0000000..3451b28
+--- /dev/null
++++ b/lib/contributors/source-fetch.test.ts
+@@ -0,0 +1,84 @@
++import { describe, expect, it, vi } from "vitest"
++import { fetchSourceText, htmlToText, isFetchableSourceUrl } from "./source-fetch"
++
++describe("isFetchableSourceUrl", () => {
++  it("accepts a normal public https URL", () => {
++    expect(isFetchableSourceUrl("https://www.animenewsnetwork.com/news/1")).toBe(true)
++    expect(isFetchableSourceUrl("http://example.com/a")).toBe(true)
++  })
++
++  it("rejects loopback, private ranges, single-label hosts and credentials", () => {
++    const blocked = [
++      "http://localhost:3000/admin",
++      "http://127.0.0.1/",
++      "http://10.0.0.5/",
++      "http://172.16.4.4/",
++      "http://192.168.1.1/",
++      "http://169.254.169.254/latest/meta-data/",
++      "http://[::1]/",
++      "http://metadata.google.internal/",
++      "http://intranet/",
++      "https://user:pass@example.com/",
++      "file:///etc/passwd",
++      "gopher://example.com/",
++    ]
++    for (const url of blocked) expect(isFetchableSourceUrl(url), url).toBe(false)
++  })
++
++  it("rejects garbage", () => {
++    expect(isFetchableSourceUrl("not a url")).toBe(false)
++    expect(isFetchableSourceUrl("")).toBe(false)
++  })
++})
++
++describe("htmlToText", () => {
++  it("drops scripts, styles and tags", () => {
++    const html = `<html><head><style>body{color:red}</style></head><body><script>alert(1)</script><p>Hello&nbsp;<b>world</b></p></body></html>`
++    expect(htmlToText(html)).toBe("Hello world")
++  })
++})
++
++describe("fetchSourceText", () => {
++  it("never fetches a private host", async () => {
++    const fetchImpl = vi.fn()
++    const result = await fetchSourceText("http://169.254.169.254/latest", { fetchImpl })
++    expect(result).toEqual({ ok: false, reason: "private_host" })
++    expect(fetchImpl).not.toHaveBeenCalled()
++  })
++
++  it("re-checks the host after a redirect", async () => {
++    const fetchImpl = vi.fn(async () => ({
++      ok: true,
++      url: "http://127.0.0.1/internal",
++      headers: new Headers({ "content-type": "text/html" }),
++      body: null,
++      text: async () => "<p>secret</p>",
++    })) as unknown as typeof fetch
++    const result = await fetchSourceText("https://example.com/a", { fetchImpl })
++    expect(result).toEqual({ ok: false, reason: "private_host" })
++  })
++
++  it("reads and reduces a normal page", async () => {
++    const fetchImpl = vi.fn(async () => ({
++      ok: true,
++      url: "https://example.com/a",
++      headers: new Headers({ "content-type": "text/html; charset=utf-8" }),
++      body: null,
++      text: async () => "<p>The studio announced season two.</p>",
++    })) as unknown as typeof fetch
++    const result = await fetchSourceText("https://example.com/a", { fetchImpl })
++    expect(result).toMatchObject({ ok: true, text: "The studio announced season two." })
++  })
++
++  it("reports an HTTP error without throwing", async () => {
++    const fetchImpl = vi.fn(async () => ({
++      ok: false,
++      status: 404,
++      url: "https://example.com/a",
++      headers: new Headers(),
++      body: null,
++      text: async () => "",
++    })) as unknown as typeof fetch
++    expect(await fetchSourceText("https://example.com/a", { fetchImpl })).toEqual({ ok: false, reason: "http_error" })
++  })
++})
+diff --git a/lib/contributors/source-fetch.ts b/lib/contributors/source-fetch.ts
+new file mode 100644
+index 0000000..4fd8ef2
+--- /dev/null
++++ b/lib/contributors/source-fetch.ts
+@@ -0,0 +1,148 @@
++/**
++ * Fetching a source page to check whether a submission is mostly a copy of it.
++ *
++ * SSRF protection, in order:
++ *   - https or http only, no credentials in the URL
++ *   - the host must not be a literal private/loopback/link-local address, and
++ *     must not be localhost or a .local/.internal name
++ *   - redirects are followed but the FINAL url is checked again
++ *   - 3 second timeout, 200 KB cap
++ *   - HTML is reduced to text before comparison
++ *
++ * What this does NOT do: resolve DNS and re-check the resolved address. A
++ * hostname that resolves to a private IP (DNS rebinding) would get through. That
++ * is documented as a known limitation; the fetch is a best-effort signal for an
++ * editor, it never affects publishing, and the request is outbound only.
++ */
++
++export type SourceFetchResult =
++  | { ok: true; text: string; finalUrl: string }
++  | { ok: false; reason: "invalid_url" | "private_host" | "timeout" | "too_large" | "http_error" | "unsupported" }
++
++const MAX_BYTES = 200 * 1024
++const TIMEOUT_MS = 3_000
++
++function isPrivateHostname(hostname: string): boolean {
++  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
++  if (!host) return true
++  if (host === "localhost" || host.endsWith(".localhost")) return true
++  if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".home.arpa")) return true
++
++  // IPv4 literal
++  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
++  if (v4) {
++    const [a, b] = [Number(v4[1]), Number(v4[2])]
++    if (a === 0 || a === 10 || a === 127) return true
++    if (a === 169 && b === 254) return true
++    if (a === 172 && b >= 16 && b <= 31) return true
++    if (a === 192 && b === 168) return true
++    if (a === 100 && b >= 64 && b <= 127) return true
++    if (a >= 224) return true
++    return false
++  }
++
++  // IPv6 literal
++  if (host.includes(":")) {
++    if (host === "::1" || host === "::") return true
++    if (/^f[cd][0-9a-f]{2}:/.test(host)) return true
++    if (/^fe[89ab][0-9a-f]:/.test(host)) return true
++    if (host.startsWith("::ffff:")) return isPrivateHostname(host.slice(7))
++    return false
++  }
++
++  // A single-label host (no dot) is not a public site.
++  if (!host.includes(".")) return true
++  return false
++}
++
++export function isFetchableSourceUrl(rawUrl: string): boolean {
++  let url: URL
++  try {
++    url = new URL(rawUrl.trim())
++  } catch {
++    return false
++  }
++  if (url.protocol !== "https:" && url.protocol !== "http:") return false
++  if (url.username || url.password) return false
++  if (isPrivateHostname(url.hostname)) return false
++  return true
++}
++
++export function htmlToText(html: string): string {
++  return html
++    .replace(/<script[\s\S]*?<\/script>/gi, " ")
++    .replace(/<style[\s\S]*?<\/style>/gi, " ")
++    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
++    .replace(/<!--[\s\S]*?-->/g, " ")
++    .replace(/<[^>]+>/g, " ")
++    .replace(/&nbsp;/gi, " ")
++    .replace(/&amp;/gi, "&")
++    .replace(/&quot;/gi, '"')
++    .replace(/&#39;/g, "'")
++    .replace(/&lt;/gi, "<")
++    .replace(/&gt;/gi, ">")
++    .replace(/\s+/g, " ")
++    .trim()
++}
++
++export async function fetchSourceText(
++  rawUrl: string,
++  deps: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
++): Promise<SourceFetchResult> {
++  if (!isFetchableSourceUrl(rawUrl)) return { ok: false, reason: "private_host" }
++
++  const fetchImpl = deps.fetchImpl ?? fetch
++  const timeoutMs = deps.timeoutMs ?? TIMEOUT_MS
++
++  let response: Response
++  try {
++    response = await fetchImpl(rawUrl, {
++      method: "GET",
++      redirect: "follow",
++      headers: {
++        "user-agent": "OtakuNaijaContributorReview/1.0 (+https://otakunaija.name.ng/contributors)",
++        accept: "text/html,text/plain;q=0.9",
++      },
++      signal: AbortSignal.timeout(timeoutMs),
++    })
++  } catch (error) {
++    const name = error instanceof Error ? error.name : ""
++    return { ok: false, reason: name === "TimeoutError" || name === "AbortError" ? "timeout" : "http_error" }
++  }
++
++  // Redirects: the final URL must still be a public host.
++  if (!isFetchableSourceUrl(response.url || rawUrl)) return { ok: false, reason: "private_host" }
++
++  if (!response.ok) return { ok: false, reason: "http_error" }
++
++  const contentType = response.headers.get("content-type") ?? ""
++  if (contentType && !/text\/html|text\/plain|application\/xhtml/i.test(contentType)) {
++    return { ok: false, reason: "unsupported" }
++  }
++
++  const reader = response.body?.getReader()
++  if (!reader) {
++    const text = await response.text()
++    return text.length > MAX_BYTES
++      ? { ok: false, reason: "too_large" }
++      : { ok: true, text: htmlToText(text), finalUrl: response.url || rawUrl }
++  }
++
++  const chunks: Uint8Array[] = []
++  let total = 0
++  while (true) {
++    const { done, value } = await reader.read()
++    if (done) break
++    if (value) {
++      total += value.byteLength
++      if (total > MAX_BYTES) {
++        await reader.cancel().catch(() => {})
++        return { ok: false, reason: "too_large" }
++      }
++      chunks.push(value)
++    }
++  }
++
++  const html = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString("utf8")
++  return { ok: true, text: htmlToText(html), finalUrl: response.url || rawUrl }
++}
+diff --git a/lib/contributors/words.ts b/lib/contributors/words.ts
+new file mode 100644
+index 0000000..32595f7
+--- /dev/null
++++ b/lib/contributors/words.ts
+@@ -0,0 +1,10 @@
++/** Word counting shared by the checklist, the editor and the server action. */
++export function countWords(markdown: string): number {
++  return markdown
++    .replace(/```[\s\S]*?```/g, " ")
++    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
++    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
++    .replace(/[#>*_`~-]/g, " ")
++    .split(/\s+/)
++    .filter((token) => /[a-zA-Z0-9]/.test(token)).length
++}
+-- 
+2.39.5
+
