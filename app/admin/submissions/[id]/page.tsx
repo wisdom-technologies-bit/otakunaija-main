@@ -1,0 +1,240 @@
+import type { Metadata } from "next"
+import Link from "next/link"
+import Image from "next/image"
+import { notFound } from "next/navigation"
+import { requireAdminSession } from "@/lib/contributors/session"
+import { getSubmissionDetail } from "@/lib/contributors/admin-queries"
+import { listSubmissionEvents } from "@/lib/contributors/repo"
+import { SubmissionReviewActions } from "@/components/admin/submission-review"
+import { ContributorMarkdown } from "@/components/contributors/contributor-markdown"
+import { BLOG_CATEGORIES } from "@/lib/posts"
+import { TRUST_LEVEL_LABELS, type TrustLevel } from "@/lib/contributors/constants"
+import { diffLines, diffSummary } from "@/lib/contributors/diff"
+import { formatDate } from "@/lib/posts"
+import { cn } from "@/lib/utils"
+
+export const metadata = { title: "Review submission" }
+export const dynamic = "force-dynamic"
+
+export default async function AdminSubmissionPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireAdminSession()
+  const { id } = await params
+  const submissionId = Number(id)
+  if (!Number.isInteger(submissionId) || submissionId <= 0) notFound()
+
+  const detail = await getSubmissionDetail(submissionId)
+  if (!detail) notFound()
+
+  const { submission, contributor, livePost } = detail
+  const events = await listSubmissionEvents(submission.id)
+  const similarity = submission.similarity
+  const canReview = submission.status === "submitted" || submission.status === "changes_requested"
+  const diff = livePost ? diffLines(livePost.content, submission.content_md) : null
+  const summary = diff ? diffSummary(diff) : null
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+            {submission.post_id ? "Edit of a live post" : "New submission"} · {submission.status.replace("_", " ")}
+          </p>
+          <h1 className="mt-1 font-display text-2xl font-bold md:text-3xl">{submission.title || "Untitled"}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {submission.word_count} words · {submission.category ?? "no category"} ·{" "}
+            {submission.submitted_at ? `submitted ${formatDate(submission.submitted_at)}` : "not submitted"}
+          </p>
+        </div>
+        <Link href="/admin/submissions" className="text-xs font-medium text-primary underline underline-offset-2">
+          Back to the queue
+        </Link>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        <div className="space-y-6">
+          <section className="rounded-xl border border-border bg-card p-5">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
+              Preview (exactly as it will render)
+            </h2>
+            <div className="mt-4">
+              {submission.cover_image ? (
+                <div className="relative mb-4 aspect-[16/9] overflow-hidden rounded-lg border border-border">
+                  <Image src={submission.cover_image} alt="" fill sizes="800px" className="object-cover" />
+                </div>
+              ) : null}
+              <p className="text-sm text-muted-foreground">{submission.cover_credit ? `Cover: ${submission.cover_credit}` : "No cover credit"}</p>
+              <h3 className="mt-4 font-display text-xl font-bold">{submission.title}</h3>
+              <p className="mt-1 text-sm text-muted-foreground">{submission.excerpt}</p>
+              <div className="prose-anime prose prose-invert mt-4 max-w-none prose-sm md:prose-base">
+                <ContributorMarkdown markdown={submission.content_md} />
+              </div>
+            </div>
+          </section>
+
+          {diff ? (
+            <section className="rounded-xl border border-border bg-card p-5">
+              <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
+                Changes to the live post ({summary?.added ?? 0} added, {summary?.removed ?? 0} removed)
+              </h2>
+              <div className="mt-3 max-h-96 overflow-auto rounded-md border border-border bg-background font-mono text-xs">
+                {diff.map((row, index) => (
+                  <div
+                    key={index}
+                    className={cn(
+                      "whitespace-pre-wrap px-2 py-0.5",
+                      row.type === "added" && "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+                      row.type === "removed" && "bg-destructive/10 text-destructive line-through",
+                      row.type === "same" && "text-foreground/60",
+                    )}
+                  >
+                    {row.text || " "}
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          <section className="rounded-xl border border-border bg-card p-5">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
+              Similarity report (signals, not verdicts)
+            </h2>
+            <div className="mt-3 space-y-3 text-sm">
+              <div>
+                <p className="font-medium">Title</p>
+                {similarity?.titleMatches?.length ? (
+                  <ul className="mt-1 space-y-1 text-xs text-foreground/75">
+                    {similarity.titleMatches.map((match) => (
+                      <li key={`${match.kind}-${match.id}`}>
+                        {match.score} · {match.kind} #{match.id}: {match.title}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-muted-foreground">No close title found.</p>
+                )}
+              </div>
+              <div>
+                <p className="font-medium">Body</p>
+                {similarity?.bodyMatches?.length ? (
+                  <ul className="mt-1 space-y-1 text-xs text-foreground/75">
+                    {similarity.bodyMatches.map((match) => (
+                      <li key={`${match.kind}-${match.id}`}>
+                        {match.score} · {match.kind} #{match.id}: {match.title}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-muted-foreground">No close body match in the last 400 posts and submissions.</p>
+                )}
+              </div>
+              <div>
+                <p className="font-medium">Listed source</p>
+                {similarity?.sourceCopy ? (
+                  <p className="text-xs text-foreground/75">
+                    {similarity.sourceCopy.checked
+                      ? `${similarity.sourceCopy.score} overlap with ${similarity.sourceCopy.url}`
+                      : `Not checked: ${similarity.sourceCopy.note ?? "could not read the source"} (${similarity.sourceCopy.url})`}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">No source link given.</p>
+                )}
+              </div>
+              <div>
+                <p className="font-medium">Patterns</p>
+                {similarity?.patterns?.length ? (
+                  <ul className="mt-1 space-y-1 text-xs text-foreground/75">
+                    {similarity.patterns.map((pattern) => (
+                      <li key={pattern.code}>
+                        {pattern.code}: {pattern.detail}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-muted-foreground">Nothing flagged.</p>
+                )}
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-border bg-card p-5">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
+              Sources
+            </h2>
+            {submission.sources && submission.sources.length > 0 ? (
+              <ul className="mt-2 space-y-1 text-sm">
+                {submission.sources.map((source) => (
+                  <li key={source.url}>
+                    <a
+                      href={source.url}
+                      target="_blank"
+                      rel="noopener nofollow ugc"
+                      className="text-primary underline underline-offset-2"
+                    >
+                      {source.label || source.url}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-2 text-xs text-muted-foreground">No sources listed.</p>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-border bg-card p-5">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
+              History
+            </h2>
+            <ol className="mt-2 space-y-1.5 text-xs text-foreground/75">
+              {events.map((event) => (
+                <li key={event.id}>
+                  {formatDate(event.created_at)} · {event.actor_type}
+                  {event.actor ? ` (${event.actor})` : ""} · {event.action}
+                </li>
+              ))}
+            </ol>
+          </section>
+        </div>
+
+        <aside className="space-y-6">
+          <section className="rounded-xl border border-border bg-card p-4">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
+              Contributor
+            </h2>
+            <div className="mt-3 flex items-center gap-3">
+              <div className="relative h-10 w-10 overflow-hidden rounded-full border border-border bg-muted">
+                {contributor.avatar_url ? (
+                  <Image src={contributor.avatar_url} alt="" fill sizes="40px" className="object-cover" />
+                ) : null}
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold">{contributor.display_name}</p>
+                <p className="truncate text-xs text-muted-foreground">{contributor.email}</p>
+              </div>
+            </div>
+            <p className="mt-2 text-xs text-muted-foreground">
+              {TRUST_LEVEL_LABELS[(contributor.trust_level as TrustLevel) ?? 0]} · {contributor.status}
+            </p>
+            {contributor.bio ? <p className="mt-2 text-xs text-foreground/70">{contributor.bio}</p> : null}
+            <Link
+              href={`/admin/contributors/${contributor.id}`}
+              className="mt-3 inline-block text-xs font-medium text-primary underline underline-offset-2"
+            >
+              Manage this contributor
+            </Link>
+          </section>
+
+          {canReview ? (
+            <SubmissionReviewActions submission={submission} categories={BLOG_CATEGORIES} canReview={canReview} />
+          ) : (
+            <section className="rounded-xl border border-border bg-card p-4 text-xs text-muted-foreground">
+              This submission is not waiting for review.
+              {submission.editor_note ? (
+                <p className="mt-2 whitespace-pre-wrap text-foreground/80">Note: {submission.editor_note}</p>
+              ) : null}
+            </section>
+          )}
+        </aside>
+      </div>
+    </div>
+  )
+}

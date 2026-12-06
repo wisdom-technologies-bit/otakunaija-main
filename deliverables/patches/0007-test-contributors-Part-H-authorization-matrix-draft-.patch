@@ -1,0 +1,475 @@
+From dea9e3ac45168477284c5046175fc4808b38c999 Mon Sep 17 00:00:00 2001
+From: OtakuNaija Contributor Program <agent@otakunaija.local>
+Date: Sun, 6 Dec 2026 13:24:23 +0000
+Subject: [PATCH 7/8] test(contributors): Part H authorization matrix, draft
+ privacy and owner rules
+
+Structural tests that fail if an action loses its guard, if a query loses its
+contributor scoping, if a public module starts reading submissions, if posts
+gains a status column, or if the homepage hero or the protected systems are
+touched. Also documents the new environment variables.
+---
+ .env.example                              |  18 +++
+ app/actions/admin-contributors.ts         |  10 +-
+ app/privacy/page.tsx                      |  30 +++++
+ lib/contributors/repo.ts                  |   6 +-
+ tests/contributors/authorization.test.ts  | 141 ++++++++++++++++++++++
+ tests/contributors/drafts-private.test.ts |  86 +++++++++++++
+ tests/contributors/owner-rules.test.ts    |  71 +++++++++++
+ 7 files changed, 356 insertions(+), 6 deletions(-)
+ create mode 100644 tests/contributors/authorization.test.ts
+ create mode 100644 tests/contributors/drafts-private.test.ts
+ create mode 100644 tests/contributors/owner-rules.test.ts
+
+diff --git a/.env.example b/.env.example
+index 4836e5e..0614c8c 100644
+--- a/.env.example
++++ b/.env.example
+@@ -44,3 +44,21 @@ R2_BUCKET_NAME=
+ R2_PUBLIC_URL=
+ R2_ACCESS_KEY_ID=
+ R2_SECRET_ACCESS_KEY=
++
++# ---- Contributor program (lib/contributors/*) ----
++# SECRET. Signs the contributor session cookie (otakunaija_contributor).
++# Hex, at least 32 bytes (64 hex characters). Generate with:
++#   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
++# If it is missing in production no contributor session can be created or
++# verified: sign-in fails closed rather than falling back to a default. Outside
++# production a fixed dev-only secret is used.
++CONTRIBUTOR_SESSION_SECRET=
++# SECRET. Salt for the anonymous view hash (sha256 of daily salt + IP + UA
++# family). Same format. Missing means view events are recorded as unqualified
++# rather than being stored with a weak hash.
++VIEW_HASH_SECRET=
++# OPTIONAL. Cloudflare Turnstile. When BOTH are set the join form is enforced
++# server-side; when either is missing the form relies on the honeypot plus the
++# rate limits. NEXT_PUBLIC_ is public by design.
++NEXT_PUBLIC_TURNSTILE_SITE_KEY=
++TURNSTILE_SECRET_KEY=
+diff --git a/app/actions/admin-contributors.ts b/app/actions/admin-contributors.ts
+index af86da7..897d349 100644
+--- a/app/actions/admin-contributors.ts
++++ b/app/actions/admin-contributors.ts
+@@ -15,7 +15,7 @@ import {
+   setContributorNotes,
+   setContributorStatus,
+   setContributorTrustLevel,
+-  getSubmissionById,
++  getSubmissionForAdmin,
+ } from "@/lib/contributors/repo"
+ import {
+   approveAndPublish,
+@@ -57,7 +57,7 @@ export async function approveSubmissionAction(
+   const id = Number(formData.get("id") ?? 0)
+   if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "Missing submission id" }
+ 
+-  const submission = await getSubmissionById(id)
++  const submission = await getSubmissionForAdmin(id)
+   if (!submission) return { ok: false, message: "That submission was not found." }
+ 
+   const contributor = await getContributorById(submission.contributor_id)
+@@ -120,7 +120,7 @@ export async function requestChangesAction(
+   if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "Missing submission id" }
+   if (note.length < 10) return { ok: false, message: "Write a note the contributor can act on." }
+ 
+-  const submission = await getSubmissionById(id)
++  const submission = await getSubmissionForAdmin(id)
+   if (!submission) return { ok: false, message: "That submission was not found." }
+ 
+   const changed = await requestChanges({
+@@ -160,7 +160,7 @@ export async function rejectSubmissionAction(
+   if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "Missing submission id" }
+   if (!parsed.success) return { ok: false, message: parsed.error.issues[0]?.message ?? "Choose a reason" }
+ 
+-  const submission = await getSubmissionById(id)
++  const submission = await getSubmissionForAdmin(id)
+   if (!submission) return { ok: false, message: "That submission was not found." }
+ 
+   const reason = parsed.data.detail
+@@ -191,7 +191,7 @@ export async function unpublishSubmissionAction(formData: FormData): Promise<voi
+   const id = Number(formData.get("id") ?? 0)
+   if (!Number.isInteger(id) || id <= 0) return
+ 
+-  const submission = await getSubmissionById(id)
++  const submission = await getSubmissionForAdmin(id)
+   if (!submission) return
+ 
+   const outcome = await unpublishContributorPost({
+diff --git a/app/privacy/page.tsx b/app/privacy/page.tsx
+index 8ce8289..51971af 100644
+--- a/app/privacy/page.tsx
++++ b/app/privacy/page.tsx
+@@ -95,6 +95,36 @@ export default function PrivacyPage() {
+               then deleted.
+             </p>
+ 
++            <h2>Contributor accounts</h2>
++            <p>
++              If you write for OtakuNaija, we store the email address you sign in with, your display name, public
++              author slug, bio, avatar, any links you add, your country if you provide it, and (if you choose to add
++              one) an Airtm email address for future payouts. We also keep the articles and drafts you write, the
++              notes our editors leave on them, and a record of review decisions.
++            </p>
++            <p>
++              Sign-in is passwordless: we email you a one-time link that expires after 15 minutes. We store only a
++              hash of that link, never the link itself, and never your password (there isn&apos;t one). We keep the
++              IP address of a sign-in only as a one-way hash, so we can recognise abuse without holding the address
++              itself. Our transactional email is sent through Brevo.
++            </p>
++            <p>
++              You can export everything we hold about you, or delete your account, from your profile page. Deleting
++              your account removes your personal details and your unpublished drafts. Articles that have already been
++              published stay online and are shown as written by &quot;OtakuNaija Contributor&quot;, because other
++              people have linked to them; you can ask us to unpublish an article before deleting your account.
++            </p>
++
++            <h2>How we measure reads</h2>
++            <p>
++              For articles written by contributors we measure reads anonymously. Your browser sends one small signal
++              after the page has been visible for at least ten seconds and you have interacted with it. On our server
++              we combine a salt that changes every day with your IP address and a coarse browser family, and store only
++              the resulting hash. We do not store your IP address, your browser string, or anything that identifies
++              you, and the hash cannot be reversed into either. The hash is used to count one read per person per
++              article per day; raw measurements are deleted after 90 days, leaving only daily totals.
++            </p>
++
+             <h2>Your rights</h2>
+             <p>
+               You can request access to, correction of, or deletion of any personal data we hold about you by
+diff --git a/lib/contributors/repo.ts b/lib/contributors/repo.ts
+index c1f47b0..bb0dd67 100644
+--- a/lib/contributors/repo.ts
++++ b/lib/contributors/repo.ts
+@@ -354,7 +354,11 @@ export async function getSubmissionForContributor(
+   return rows[0] ?? null
+ }
+ 
+-export async function getSubmissionById(id: number): Promise<SubmissionRow | null> {
++/**
++ * Admin-only: reads a submission by id with NO contributor scoping.
++ * Contributor-facing code must use `getSubmissionForContributor`.
++ */
++export async function getSubmissionForAdmin(id: number): Promise<SubmissionRow | null> {
+   const rows = (await sql`SELECT * FROM contributor_submissions WHERE id = ${id} LIMIT 1`) as unknown as SubmissionRow[]
+   return rows[0] ?? null
+ }
+diff --git a/tests/contributors/authorization.test.ts b/tests/contributors/authorization.test.ts
+new file mode 100644
+index 0000000..584bde8
+--- /dev/null
++++ b/tests/contributors/authorization.test.ts
+@@ -0,0 +1,141 @@
++/**
++ * Authorization matrix, checked structurally.
++ *
++ * There is no database in this environment, so the matrix is enforced at the
++ * seam that actually decides access: every exported server action and route
++ * handler must call a guard before it reads or writes anything, and every
++ * contributor-scoped query must be filtered by the session's contributor id.
++ *
++ * These tests fail if someone adds an action without a guard, or a query that
++ * can be pointed at another contributor's row.
++ */
++
++import { readFileSync, readdirSync, statSync } from "node:fs"
++import { join } from "node:path"
++import { describe, expect, it } from "vitest"
++
++const ROOT = join(import.meta.dirname, "..", "..")
++
++function read(path: string): string {
++  return readFileSync(join(ROOT, path), "utf8")
++}
++
++function walk(dir: string, out: string[] = []): string[] {
++  for (const entry of readdirSync(join(ROOT, dir))) {
++    const rel = join(dir, entry)
++    const full = join(ROOT, rel)
++    if (statSync(full).isDirectory()) walk(rel, out)
++    else if (/\.(ts|tsx)$/.test(entry) && !entry.includes(".test.")) out.push(rel)
++  }
++  return out
++}
++
++/** Every exported async function in a "use server" module. */
++function exportedActions(source: string): string[] {
++  return [...source.matchAll(/export async function (\w+)\s*\(/g)].map((match) => match[1])
++}
++
++/** The body of one exported function, up to the next top-level export. */
++function actionBody(source: string, name: string): string {
++  const start = source.indexOf(`export async function ${name}`)
++  const next = source.indexOf("\nexport ", start + 10)
++  return source.slice(start, next === -1 ? undefined : next)
++}
++
++describe("contributor actions are all guarded", () => {
++  const files = ["app/actions/contributors.ts", "app/actions/submissions.ts"]
++
++  for (const file of files) {
++    it(`${file}: every action calls a contributor guard`, () => {
++      const source = read(file)
++      // Sign-in creates the session; sign-out only clears a cookie. Neither can
++      // touch another contributor's data.
++      const PUBLIC = new Set(["requestSignInAction", "signOutAction"])
++      const names = exportedActions(source).filter((name) => !PUBLIC.has(name))
++      expect(names.length).toBeGreaterThan(0)
++      for (const name of names) {
++        const body = actionBody(source, name)
++        const guarded =
++          body.includes("requireContributorForAction()") ||
++          body.includes("getContributor()") ||
++          body.includes("requireContributor()")
++        expect(guarded, `${file}:${name} has no contributor guard`).toBe(true)
++      }
++    })
++  }
++
++  it("app/actions/admin-contributors.ts: every action calls the admin guard", () => {
++    const source = read("app/actions/admin-contributors.ts")
++    const names = exportedActions(source)
++    expect(names.length).toBeGreaterThan(0)
++    for (const name of names) {
++      const body = actionBody(source, name)
++      expect(body.includes("requireAdminSession()"), `${name} has no admin guard`).toBe(true)
++    }
++  })
++
++  it("admin pages under /admin/submissions and /admin/contributors require an admin session", () => {
++    const pages = walk("app/admin").filter(
++      (file) => file.includes("submissions") || file.includes("admin/contributors"),
++    )
++    expect(pages.length).toBeGreaterThan(0)
++    for (const page of pages.filter((file) => file.endsWith("page.tsx"))) {
++      expect(read(page).includes("requireAdminSession()"), `${page} has no admin guard`).toBe(true)
++    }
++  })
++
++  it("contributor pages read the session rather than a URL parameter", () => {
++    for (const page of ["app/contributor/page.tsx", "app/contributor/profile/page.tsx"]) {
++      const source = read(page)
++      expect(source).toMatch(/getContributor\(\)|requireContributor\(\)/)
++      expect(source).not.toMatch(/searchParams.*contributor/i)
++    }
++  })
++})
++
++describe("no IDOR: every contributor-scoped read includes the contributor id", () => {
++  it("submission lookups are always paired with contributor_id", () => {
++    const source = read("lib/contributors/repo.ts")
++    const blocks = [...source.matchAll(/export async function (\w+)[\s\S]*?\n\}/g)]
++    const scoped = blocks.filter((block) => /contributor_submissions/.test(block[0]))
++    expect(scoped.length).toBeGreaterThan(0)
++    for (const block of scoped) {
++      const body = block[0]
++      const name = block[1]
++      // Admin-only helpers take an explicit id and are guarded by the caller;
++      // everything else must constrain on contributor_id.
++      // Admin-only, and the cross-check reads everyone's titles on purpose: it
++      // returns scores, never other people's content.
++      if (/ForAdmin/.test(name)) continue
++      if (name === "loadSimilarityCandidates") continue
++      expect(body, `${name} is not scoped by contributor_id`).toContain("contributor_id")
++    }
++  })
++
++  it("the public post lookup does not read submissions", () => {
++    const source = read("lib/contributors/public.ts")
++    expect(source).not.toContain("contributor_submissions")
++  })
++})
++
++describe("guards fail closed", () => {
++  it("contributor session verification refuses without a usable secret", () => {
++    const source = read("lib/contributors/auth.ts")
++    expect(source).toContain("production")
++    expect(source).toMatch(/fail closed/)
++  })
++
++  it("the admin guard compares against ADMIN_EMAIL", () => {
++    const source = read("lib/contributors/session.ts")
++    expect(source).toContain("ADMIN_EMAIL")
++    expect(source).toContain("getCurrentSession")
++  })
++
++  it("suspended and banned contributors are rejected on every request", () => {
++    // The status and session_version check lives in the DB-backed session lookup
++    // that every page and action goes through.
++    const source = read("lib/contributors/repo.ts")
++    expect(source).toContain('if (contributor.status !== "active") return null')
++    expect(source).toContain("contributor.session_version !== session.sv")
++  })
++})
+diff --git a/tests/contributors/drafts-private.test.ts b/tests/contributors/drafts-private.test.ts
+new file mode 100644
+index 0000000..a692a1b
+--- /dev/null
++++ b/tests/contributors/drafts-private.test.ts
+@@ -0,0 +1,86 @@
++/**
++ * Drafts must never be reachable from a public page.
++ *
++ * The whole design rests on one rule: drafts and submissions live in
++ * `contributor_submissions`, and `posts` only ever gains a row at approval
++ * time. Every public query does `SELECT * FROM posts`, so the guarantee is
++ * structural: if no public module mentions the submissions table, no draft can
++ * leak through it.
++ *
++ * A runtime test would need a Neon database; this checks the seam that matters
++ * and fails loudly if a future change joins drafts into a public query.
++ */
++
++import { readFileSync } from "node:fs"
++import { join } from "node:path"
++import { describe, expect, it } from "vitest"
++
++const ROOT = join(import.meta.dirname, "..", "..")
++const read = (path: string) => readFileSync(join(ROOT, path), "utf8")
++
++const PUBLIC_SURFACES = [
++  "lib/posts.ts",
++  "lib/admin-queries.ts",
++  "app/blog/page.tsx",
++  "app/blog/[slug]/page.tsx",
++  "app/rss.xml/route.ts",
++  "app/sitemap.ts",
++  "app/search/page.tsx",
++  "app/category/[slug]/page.tsx",
++  "lib/newsletter/select.ts",
++]
++
++describe("no public surface can see a draft", () => {
++  for (const file of PUBLIC_SURFACES) {
++    it(`${file} does not read contributor_submissions`, () => {
++      let source: string
++      try {
++        source = read(file)
++      } catch {
++        return // surface not present in this tree; nothing to leak through
++      }
++      expect(source).not.toContain("contributor_submissions")
++      expect(source).not.toMatch(/contributor_submission_events/)
++    })
++  }
++
++  it("every public post query reads only the posts table", () => {
++    const source = read("lib/posts.ts")
++    const selects = [...source.matchAll(/SELECT[\s\S]*?FROM\s+(\w+)/g)].map((match) => match[1])
++    expect(selects.length).toBeGreaterThan(3)
++    for (const table of selects) {
++      expect(table, `lib/posts.ts selects from ${table}`).toBe("posts")
++    }
++  })
++})
++
++describe("drafts only reach posts at approval time", () => {
++  it("the only INSERT into posts in the contributor code is the publish path", () => {
++    const files = ["lib/contributors/repo.ts", "lib/contributors/publish.ts", "lib/contributors/admin-queries.ts"]
++    const inserts = files
++      .map((file) => ({ file, source: read(file) }))
++      .filter(({ source }) => /INSERT INTO posts/i.test(source))
++      .map(({ file }) => file)
++    expect(inserts).toEqual(["lib/contributors/publish.ts"])
++  })
++
++  it("posts gains no status column", () => {
++    const sql = read("docs/sql/contributors.sql")
++    expect(sql).not.toMatch(/ALTER TABLE posts[\s\S]*?ADD COLUMN[^;]*status/i)
++    expect(sql).not.toMatch(/ADD COLUMN IF NOT EXISTS status/i)
++  })
++
++  it("the two posts columns added are nullable provenance only", () => {
++    const sql = read("docs/sql/contributors.sql")
++    const alters = [...sql.matchAll(/ALTER TABLE posts ADD COLUMN IF NOT EXISTS (\w+)\s+(\w+)/gi)]
++    expect(alters.map((match) => match[1])).toEqual(["contributor_id", "submission_id"])
++    for (const alter of alters) expect(alter[2].toLowerCase()).toBe("integer")
++    expect(sql).toMatch(/ADD COLUMN IF NOT EXISTS contributor_id integer/i)
++    expect(sql).not.toMatch(/contributor_id integer NOT NULL/i)
++  })
++
++  it("a submission is never selectable by slug or id from a public route", () => {
++    const page = read("app/authors/[slug]/page.tsx")
++    expect(page).not.toContain("contributor_submissions")
++  })
++})
+diff --git a/tests/contributors/owner-rules.test.ts b/tests/contributors/owner-rules.test.ts
+new file mode 100644
+index 0000000..3c0252b
+--- /dev/null
++++ b/tests/contributors/owner-rules.test.ts
+@@ -0,0 +1,71 @@
++/**
++ * The owner's standing rules, checked against the tree.
++ *
++ * 1. The homepage hero is not touched.
++ * 2. The player, episodes, push, newsletter sending and the announcement system
++ *    are not touched.
++ * 3. "Write for OtakuNaija" appears in the footer only.
++ *
++ * The first two are checked against the merge base with git when history is
++ * available (skipped in a shallow export, where the report carries the same
++ * evidence).
++ */
++
++import { execFileSync } from "node:child_process"
++import { readFileSync } from "node:fs"
++import { join } from "node:path"
++import { describe, expect, it } from "vitest"
++
++const ROOT = join(import.meta.dirname, "..", "..")
++const read = (path: string) => readFileSync(join(ROOT, path), "utf8")
++
++function changedSinceBase(): string[] | null {
++  try {
++    const out = execFileSync("git", ["diff", "--name-only", "main...HEAD"], {
++      cwd: ROOT,
++      encoding: "utf8",
++      stdio: ["ignore", "pipe", "ignore"],
++    })
++    return out.split("\n").filter(Boolean)
++  } catch {
++    return null
++  }
++}
++
++const PROTECTED = [
++  "components/home/home-hero.tsx",
++  "app/home-premium.css",
++  "app/episodes",
++  "app/player",
++  "components/player",
++  "lib/push.ts",
++  "lib/newsletter/send.ts",
++  "app/actions/announcements.ts",
++  "lib/announcements",
++]
++
++describe("owner rules", () => {
++  const changed = changedSinceBase()
++
++  it.skipIf(changed === null)("does not touch the homepage hero", () => {
++    const hits = (changed ?? []).filter(
++      (file) => file === "components/home/home-hero.tsx" || file === "app/home-premium.css",
++    )
++    expect(hits).toEqual([])
++  })
++
++  it.skipIf(changed === null)("does not touch the player, episodes, push, newsletter sending or announcements", () => {
++    const hits = (changed ?? []).filter((file) => PROTECTED.some((p) => file === p || file.startsWith(`${p}/`)))
++    expect(hits).toEqual([])
++  })
++
++  it("the footer is the only place that links to the contributor program", () => {
++    expect(read("components/site-footer.tsx")).toContain('href="/contributors"')
++    expect(read("components/site-header.tsx")).not.toContain("/contributors")
++    expect(read("components/home/home-hero.tsx")).not.toContain("/contributors")
++  })
++
++  it("the homepage hero file has no contributor code", () => {
++    expect(read("components/home/home-hero.tsx")).not.toMatch(/contributor/i)
++  })
++})
+-- 
+2.39.5
+

@@ -29,11 +29,30 @@ export function isCloudinaryConfigured(): boolean {
   )
 }
 
-export async function uploadImageBuffer(buffer: Buffer, folder = "otakunaija"): Promise<{ url: string; publicId: string }> {
+export type UploadImageOptions = {
+  /**
+   * Contributor uploads pass true: Cloudinary then strips EXIF (including GPS
+   * location) instead of keeping it. Existing callers keep the old behaviour.
+   */
+  stripMetadata?: boolean
+}
+
+export async function uploadImageBuffer(
+  buffer: Buffer,
+  folder = "otakunaija",
+  options: UploadImageOptions = {},
+): Promise<{ url: string; publicId: string }> {
   const cl = getCloudinary()
   return new Promise<{ url: string; publicId: string }>((resolve, reject) => {
     const stream = cl.uploader.upload_stream(
-      { folder, resource_type: "image", overwrite: false, quality: "auto", fetch_format: "auto" },
+      {
+        folder,
+        resource_type: "image",
+        overwrite: false,
+        quality: "auto",
+        fetch_format: "auto",
+        ...(options.stripMetadata ? { image_metadata: false } : {}),
+      },
       (error, result) => {
         if (error) return reject(error)
         if (!result?.secure_url || !result.public_id) return reject(new Error("Cloudinary upload returned incomplete metadata"))

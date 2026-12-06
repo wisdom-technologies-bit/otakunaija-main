@@ -2,6 +2,7 @@ import type { MetadataRoute } from "next"
 import { BLOG_CATEGORIES, getAllSlugs } from "@/lib/posts"
 import { getAllSeriesWithEpisodesForSitemap } from "@/lib/db/queries"
 import { getPublicPollSlugs } from "@/lib/db/queries/polls"
+import { listAuthorsWithPosts } from "@/lib/contributors/public"
 
 export const dynamic = "force-dynamic"
 
@@ -11,6 +12,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const slugs = await getAllSlugs()
   const allSeries = await getAllSeriesWithEpisodesForSitemap()
   const publicPolls = await getPublicPollSlugs()
+  // Only authors with at least one published article are listed.
+  const authors = await listAuthorsWithPosts()
 
   const staticRoutes: MetadataRoute.Sitemap = [
     { url: `${BASE}/`, changeFrequency: "daily", priority: 1.0 },
@@ -20,6 +23,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/privacy`, changeFrequency: "yearly", priority: 0.3 },
     { url: `${BASE}/terms`, changeFrequency: "yearly", priority: 0.3 },
     { url: `${BASE}/polls`, changeFrequency: "daily", priority: 0.8 },
+    // Public contributor pages. /contributors/join and /contributors/verify are
+    // intentionally absent: they are noindex.
+    { url: `${BASE}/contributors`, changeFrequency: "weekly", priority: 0.7 },
+    { url: `${BASE}/contributors/guidelines`, changeFrequency: "monthly", priority: 0.4 },
+    { url: `${BASE}/contributors/terms`, changeFrequency: "monthly", priority: 0.3 },
   ]
 
   const categoryRoutes: MetadataRoute.Sitemap = BLOG_CATEGORIES.map((c) => ({
@@ -46,6 +54,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.8,
   }))
 
+  const authorRoutes: MetadataRoute.Sitemap = authors.map((author) => ({
+    url: `${BASE}/authors/${author.slug}`,
+    changeFrequency: "weekly",
+    priority: 0.6,
+  }))
+
   const pollRoutes: MetadataRoute.Sitemap = publicPolls.map((poll) => ({
     url: `${BASE}/polls/${poll.slug}`,
     lastModified: poll.updatedAt || undefined,
@@ -70,5 +84,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...seriesRoutes,
     ...episodeRoutes,
     ...pollRoutes,
+    ...authorRoutes,
   ]
 }

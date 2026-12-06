@@ -15,12 +15,12 @@ import { PostCard } from "@/components/post-card"
 import { AdSlot } from "@/components/ad-slot"
 import { NewsletterForm } from "@/components/newsletter-form"
 import { BlogViewTracker } from "@/components/blog-view-tracker"
+import { QualifiedViewBeacon } from "@/components/blog/qualified-view-beacon"
 import { ExpandableExcerpt } from "@/components/expandable-excerpt"
 import { CommentsSection } from "@/components/comments/CommentsSection"
-import ReactMarkdown from "react-markdown"
-import remarkGfm from "remark-gfm"
-import rehypeRaw from "rehype-raw"
-import { SocialPreview } from "@/components/social-preview"
+import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
+import { ContributorMarkdown } from "@/components/contributors/contributor-markdown"
+import { getContributorById } from "@/lib/contributors/repo"
 import {
   formatDate,
   getAllSlugs,
@@ -75,6 +75,12 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   const post = await getPostBySlug(slug)
   if (!post) notFound()
 
+  // One extra query ONLY for contributor posts. Existing posts cost nothing
+  // extra and render through the original pipeline below.
+  const isContributorPost = Boolean(post.contributor_id)
+  const contributor = post.contributor_id ? await getContributorById(post.contributor_id) : null
+  const authorUrl = contributor ? `https://otakunaija.name.ng/authors/${contributor.slug}` : "https://otakunaija.name.ng"
+
   const [related, recent, trending] = await Promise.all([
     getRelatedPosts(post.slug, post.category, 3),
     getRecentPosts(4),
@@ -90,6 +96,9 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
     <div className="flex min-h-dvh flex-col">
       <SiteHeader />
       <BlogViewTracker postId={post.id} />
+      {/* One extra request, and only on contributor posts: the qualified-view
+          history Phase 2 will pay from. Legacy posts add no request at all. */}
+      {isContributorPost ? <QualifiedViewBeacon postId={post.id} /> : null}
 
       <script
         type="application/ld+json"
@@ -130,7 +139,12 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 "author": {
                   "@type": "Person",
                   "name": post.author,
-                  "url": "https://otakunaija.name.ng"
+                  ...(contributor
+                    ? {
+                        "url": authorUrl,
+                        ...(contributor.avatar_url ? { "image": contributor.avatar_url } : {}),
+                      }
+                    : { "url": authorUrl })
                 },
                 "publisher": {
                   "@type": "Organization",
@@ -206,7 +220,13 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
               <dl className="mt-5 grid max-w-2xl grid-cols-2 overflow-hidden rounded-xl border border-border/70 bg-muted/20 text-sm sm:grid-cols-4">
                 <div className="col-span-2 flex min-w-0 items-center gap-3 border-b border-border/70 px-3 py-3 sm:col-span-1 sm:border-b-0 sm:border-r">
                   <Image
-                    src={post.author.trim().toLowerCase() === "wisdom" ? "/wisdom.png" : "/logo.png"}
+                    src={
+                      contributor?.avatar_url
+                        ? contributor.avatar_url
+                        : post.author.trim().toLowerCase() === "wisdom"
+                          ? "/wisdom.png"
+                          : "/logo.png"
+                    }
                     alt=""
                     width={28}
                     height={28}
@@ -214,7 +234,15 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                   />
                   <div className="min-w-0">
                     <dt className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Written by</dt>
-                    <dd className="truncate font-semibold text-foreground" title={post.author}>{post.author}</dd>
+                    <dd className="truncate font-semibold text-foreground" title={post.author}>
+                      {contributor ? (
+                        <Link href={`/authors/${contributor.slug}`} className="hover:text-primary">
+                          {post.author}
+                        </Link>
+                      ) : (
+                        post.author
+                      )}
+                    </dd>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 border-b border-border/70 px-3 py-3 sm:border-b-0 sm:border-r">
@@ -288,38 +316,11 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
 
                 {paragraphs.map((paragraph, index) => (
                   <div key={index}>
-
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm]}
-                        rehypePlugins={[rehypeRaw]}
-                          components={{
-                              a({ href, children, ...props }) {
-                                    const text = String(children)
-
-                                          // Automatically turn a standalone URL into an OG preview
-                                                if (
-                                                        href &&
-                                                                text === href &&
-                                                                        /^https?:\/\//i.test(href)
-                                                                              ) {
-                                                                                      return <SocialPreview url={href} />
-                                                                                            }
-
-                                                                                                  return (
-                                                                                                          <a
-                                                                                                                    href={href}
-                                                                                                                              {...props}
-                                                                                                                                        target="_blank"
-                                                                                                                                                  rel="noopener noreferrer"
-                                                                                                                                                          >
-                                                                                                                                                                    {children}
-                                                                                                                                                                            </a>
-                                                                                                                                                                                  )
-                                                                                                                                                                                      },
-                                                                                                                                                                                        }}
-                                                                                                                                                                                        >
-                                                                                                                                                                                          {paragraph}
-                                                                                                                                                                                          </ReactMarkdown>
+                    {isContributorPost ? (
+                      <ContributorMarkdown markdown={paragraph} />
+                    ) : (
+                      <LegacyPostMarkdown markdown={paragraph} />
+                    )}
 
                     {(index + 1) % 4 === 0 && index !== paragraphs.length - 1 && (
                       <div className="my-8 not-prose">

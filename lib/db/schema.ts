@@ -372,6 +372,104 @@ export const episodesRelations = relations(episodes, ({ one }) => ({
   }),
 }))
 
+// ---------------------------------------------------------------------------
+// Contributor program (Phase 1). See docs/sql/contributors.sql for the DDL and
+// the run order. `posts` is a raw SQL table and stays out of this file; the two
+// provenance columns it gains are nullable and are not a visibility switch.
+// ---------------------------------------------------------------------------
+
+export const contributors = pgTable('contributors', {
+  id: serial('id').primaryKey(),
+  email: text('email').notNull().unique(),
+  displayName: text('display_name').notNull(),
+  slug: text('slug').notNull().unique(),
+  bio: text('bio'),
+  avatarUrl: text('avatar_url'),
+  links: jsonb('links').$type<{ url: string; label: string }[]>().notNull().default([]),
+  country: text('country'),
+  status: text('status').notNull().default('active').$type<'active' | 'suspended' | 'banned'>(),
+  trustLevel: integer('trust_level').notNull().default(0).$type<0 | 1 | 2>(),
+  sessionVersion: integer('session_version').notNull().default(1),
+  termsVersion: text('terms_version'),
+  termsAcceptedAt: timestamp('terms_accepted_at', { withTimezone: true }),
+  airtmEmail: text('airtm_email'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+  notes: text('notes'),
+}, (table) => [index('contributors_status_idx').on(table.status)])
+
+export const contributorLoginTokens = pgTable('contributor_login_tokens', {
+  id: serial('id').primaryKey(),
+  tokenHash: text('token_hash').notNull().unique(),
+  contributorId: integer('contributor_id').notNull().references(() => contributors.id, { onDelete: 'cascade' }),
+  email: text('email').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  ipHash: text('ip_hash'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index('contributor_login_tokens_contributor_idx').on(table.contributorId, table.createdAt)])
+
+export const contributorSubmissions = pgTable('contributor_submissions', {
+  id: serial('id').primaryKey(),
+  contributorId: integer('contributor_id').notNull().references(() => contributors.id, { onDelete: 'cascade' }),
+  postId: integer('post_id'),
+  title: text('title').notNull().default(''),
+  slug: text('slug'),
+  excerpt: text('excerpt'),
+  contentMd: text('content_md').notNull().default(''),
+  coverImage: text('cover_image'),
+  coverCredit: text('cover_credit'),
+  category: text('category'),
+  tags: text('tags').array().notNull().default([]),
+  sources: jsonb('sources').$type<{ url: string; label: string }[]>().notNull().default([]),
+  status: text('status').notNull().default('draft').$type<
+    'draft' | 'submitted' | 'changes_requested' | 'approved' | 'rejected' | 'withdrawn' | 'unpublished'
+  >(),
+  editorNote: text('editor_note'),
+  version: integer('version').notNull().default(1),
+  wordCount: integer('word_count').notNull().default(0),
+  similarity: jsonb('similarity').$type<unknown>(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+  reviewedBy: text('reviewed_by'),
+}, (table) => [
+  index('contributor_submissions_contributor_status_idx').on(table.contributorId, table.status),
+  index('contributor_submissions_status_submitted_idx').on(table.status, table.submittedAt),
+])
+
+export const contributorSubmissionEvents = pgTable('contributor_submission_events', {
+  id: serial('id').primaryKey(),
+  submissionId: integer('submission_id').notNull().references(() => contributorSubmissions.id, { onDelete: 'cascade' }),
+  actorType: text('actor_type').notNull().$type<'contributor' | 'admin' | 'system'>(),
+  actor: text('actor'),
+  action: text('action').notNull(),
+  detail: jsonb('detail').$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index('contributor_submission_events_submission_idx').on(table.submissionId, table.createdAt)])
+
+export const postViewEvents = pgTable('post_view_events', {
+  id: integer('id').primaryKey(),
+  postId: integer('post_id').notNull(),
+  day: date('day').notNull(),
+  visitorHash: text('visitor_hash').notNull(),
+  qualified: boolean('qualified').notNull().default(false),
+  dwellMs: integer('dwell_ms'),
+  reason: text('reason'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique('post_view_events_post_day_visitor_key').on(table.postId, table.day, table.visitorHash),
+  index('post_view_events_post_day_idx').on(table.postId, table.day),
+])
+
+export const postDailyQualifiedViews = pgTable('post_daily_qualified_views', {
+  postId: integer('post_id').notNull(),
+  day: date('day').notNull(),
+  qualifiedUniques: integer('qualified_uniques').notNull().default(0),
+  rawEvents: integer('raw_events').notNull().default(0),
+}, (table) => [index('post_daily_qualified_views_day_idx').on(table.day)])
+
 // TypeScript types inferred from schema
 export type Creator = typeof creators.$inferSelect
 export type CreatorInsert = typeof creators.$inferInsert
@@ -389,3 +487,10 @@ export type EpisodeWatchPing = typeof episodeWatchPings.$inferSelect
 export type EpisodeWatchPingInsert = typeof episodeWatchPings.$inferInsert
 export type AnimeMatchCandidate = typeof animeMatchCandidates.$inferSelect
 export type AnimeMatchCandidateInsert = typeof animeMatchCandidates.$inferInsert
+export type Contributor = typeof contributors.$inferSelect
+export type ContributorInsert = typeof contributors.$inferInsert
+export type ContributorSubmission = typeof contributorSubmissions.$inferSelect
+export type ContributorSubmissionInsert = typeof contributorSubmissions.$inferInsert
+export type ContributorSubmissionEvent = typeof contributorSubmissionEvents.$inferSelect
+export type PostViewEvent = typeof postViewEvents.$inferSelect
+export type PostDailyQualifiedViews = typeof postDailyQualifiedViews.$inferSelect
