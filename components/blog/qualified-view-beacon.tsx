@@ -11,7 +11,7 @@ import { useEffect, useRef } from "react"
  *
  * Deliberately tiny: no dependencies, no cookies read or written, no listener
  * that survives after the send. The server hashes and stores nothing that
- * identifies the person (see app/api/posts/[id]/view/route.ts).
+ * identifies the person (see app/api/views/route.ts).
  */
 
 const MIN_VISIBLE_MS = 10_000
@@ -34,8 +34,10 @@ export function QualifiedViewBeacon({ postId }: { postId: number }) {
       if (timer) window.clearInterval(timer)
       cleanup()
 
-      const payload = JSON.stringify({ dwellMs: Math.round(dwellMs), interacted: true })
-      const url = `/api/posts/${postId}/view`
+      const payload = JSON.stringify({ postId, dwellMs: Math.round(dwellMs), interacted: true })
+      // Post id in the body: `/api/posts/…` is the comment routes' `[slug]`
+      // segment, and a second dynamic name there breaks Next's router.
+      const url = "/api/views"
       try {
         if (navigator.sendBeacon) {
           const blob = new Blob([payload], { type: "application/json" })
