@@ -15,6 +15,7 @@ import { PostCard } from "@/components/post-card"
 import { AdSlot } from "@/components/ad-slot"
 import { NewsletterForm } from "@/components/newsletter-form"
 import { BlogViewTracker } from "@/components/blog-view-tracker"
+import { QualifiedViewBeacon } from "@/components/blog/qualified-view-beacon"
 import { ExpandableExcerpt } from "@/components/expandable-excerpt"
 import { CommentsSection } from "@/components/comments/CommentsSection"
 import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
@@ -95,6 +96,9 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
     <div className="flex min-h-dvh flex-col">
       <SiteHeader />
       <BlogViewTracker postId={post.id} />
+      {/* One extra request, and only on contributor posts: the qualified-view
+          history Phase 2 will pay from. Legacy posts add no request at all. */}
+      {isContributorPost ? <QualifiedViewBeacon postId={post.id} /> : null}
 
       <script
         type="application/ld+json"
