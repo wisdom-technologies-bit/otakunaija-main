@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { cookies, headers } from "next/headers"
+import { z } from "zod"
 import { CONTRIBUTOR_COOKIE, verifyContributorSessionToken } from "@/lib/contributors/auth"
 import {
   findViewEvent,
@@ -28,6 +29,11 @@ export const dynamic = "force-dynamic"
  * never tells the caller why a view was rejected. It reads the contributor
  * cookie only to recognise a post's own author (nothing is stored from it).
  *
+ * The post id travels in the body, not the path. `/api/posts/<x>/…` is already
+ * taken by the comment routes, which use a `[slug]` segment; adding a second
+ * dynamic name at the same level makes Next throw
+ * "You cannot use different slug names for the same dynamic path" at runtime.
+ *
  * Rate limits are in-process, per IP and per post. They exist to blunt a script,
  * not to police a busy article: one row per visitor per day is enforced by the
  * unique index anyway.
@@ -36,20 +42,33 @@ export const dynamic = "force-dynamic"
 const ipLimiter = createRateLimiter({ limit: VIEW_RATE_LIMIT.perIpPerMinute, windowMs: 60_000 })
 const postLimiter = createRateLimiter({ limit: VIEW_RATE_LIMIT.perPostPerMinute, windowMs: 60_000 })
 
+const BodySchema = z.object({
+  postId: z.number().int().positive().max(2_147_483_647),
+  dwellMs: z.number().finite().nonnegative().max(24 * 60 * 60 * 1000).optional(),
+  interacted: z.boolean().optional(),
+})
+
 function noContent(): NextResponse {
   return new NextResponse(null, { status: 204, headers: { "cache-control": "no-store" } })
 }
 
-export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+export async function POST(request: Request) {
   try {
-    const { id } = await context.params
-    const postId = Number(id)
-    if (!Number.isInteger(postId) || postId <= 0) return noContent()
-
     const secret = viewHashSecret()
     // Without the secret the pipeline cannot hash without a guessable value, so
     // it collects nothing rather than collecting something meaningless.
     if (!secret) return noContent()
+
+    let parsed: z.infer<typeof BodySchema>
+    try {
+      parsed = BodySchema.parse(await request.json())
+    } catch {
+      return noContent()
+    }
+
+    const postId = parsed.postId
+    const dwellMs = Math.round(parsed.dwellMs ?? 0)
+    const interacted = parsed.interacted === true
 
     const h = await headers()
     const ip = clientIpFromHeaders((name) => h.get(name))
@@ -57,15 +76,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
     const now = new Date()
     const day = utcDay(now)
-
-    let body: { dwellMs?: unknown; interacted?: unknown } = {}
-    try {
-      body = (await request.json()) as typeof body
-    } catch {
-      body = {}
-    }
-    const dwellMs = typeof body.dwellMs === "number" && Number.isFinite(body.dwellMs) ? Math.max(0, body.dwellMs) : 0
-    const interacted = body.interacted === true
 
     const post = await getPostForView(postId)
     if (!post) return noContent()
