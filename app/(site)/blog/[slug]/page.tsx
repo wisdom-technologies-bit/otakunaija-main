@@ -19,6 +19,9 @@ import { QualifiedViewBeacon } from "@/components/blog/qualified-view-beacon"
 import { ExpandableExcerpt } from "@/components/expandable-excerpt"
 import { CommentsSection } from "@/components/comments/CommentsSection"
 import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
+import { StudioRenderer, extractHeadings, type StudioDocument } from "@/components/studio/render/document"
+import { ArticleToc } from "@/components/studio/render/article-toc"
+import { ReadingProgress } from "@/components/studio/render/reading-progress"
 import { ContributorMarkdown } from "@/components/contributors/contributor-markdown"
 import { getContributorById } from "@/lib/contributors/repo"
 import {
@@ -78,6 +81,10 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   // One extra query ONLY for contributor posts. Existing posts cost nothing
   // extra and render through the original pipeline below.
   const isContributorPost = Boolean(post.contributor_id)
+  // Studio articles carry canonical JSON; posts written before the studio have
+  // content_json === null and keep the exact markdown path below.
+  const studioDoc = (post.content_json ?? null) as StudioDocument | null
+  const studioHeadings = studioDoc ? extractHeadings(studioDoc) : []
   const contributor = post.contributor_id ? await getContributorById(post.contributor_id) : null
   const authorUrl = contributor ? `https://otakunaija.name.ng/authors/${contributor.slug}` : "https://otakunaija.name.ng"
 
@@ -312,26 +319,41 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 />
               </div>
 
-              <div className="mt-8 prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
-
-                {paragraphs.map((paragraph, index) => (
-                  <div key={index}>
-                    {isContributorPost ? (
-                      <ContributorMarkdown markdown={paragraph} />
-                    ) : (
-                      <LegacyPostMarkdown markdown={paragraph} />
-                    )}
-
-                    {(index + 1) % 4 === 0 && index !== paragraphs.length - 1 && (
-                      <div className="my-8 not-prose">
-                        <AdSlot slot="footer" />
-                      </div>
-                    )}
-
+              {studioDoc ? (
+                <div className="mt-8 xl:grid xl:grid-cols-[200px_minmax(0,1fr)] xl:gap-10">
+                  <ArticleToc headings={studioHeadings} />
+                  <div>
+                    <ReadingProgress />
+                    <div
+                      data-studio-article
+                      className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base"
+                    >
+                      <StudioRenderer doc={studioDoc} />
+                    </div>
                   </div>
-                ))}
+                </div>
+              ) : (
+                <div className="mt-8 prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
 
-              </div>
+                  {paragraphs.map((paragraph, index) => (
+                    <div key={index}>
+                      {isContributorPost ? (
+                        <ContributorMarkdown markdown={paragraph} />
+                      ) : (
+                        <LegacyPostMarkdown markdown={paragraph} />
+                      )}
+
+                      {(index + 1) % 4 === 0 && index !== paragraphs.length - 1 && (
+                        <div className="my-8 not-prose">
+                          <AdSlot slot="footer" />
+                        </div>
+                      )}
+
+                    </div>
+                  ))}
+
+                </div>
+              )}
 
               {post.source_url ? (
                 <div className="mt-8 rounded-xl border border-border bg-muted/20 px-4 py-3 text-sm">

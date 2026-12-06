@@ -29,6 +29,8 @@ export type Post = {
   /** Set on auto-published news posts: where the report came from. */
   source_name?: string | null
   source_url?: string | null
+  /** Canonical ProseMirror doc for studio-authored posts. Null for old posts. */
+  content_json?: unknown
   /** Set on posts published through the contributor program. */
   contributor_id?: number | null
   submission_id?: number | null
