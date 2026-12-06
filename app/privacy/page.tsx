@@ -95,6 +95,36 @@ export default function PrivacyPage() {
               then deleted.
             </p>
 
+            <h2>Contributor accounts</h2>
+            <p>
+              If you write for OtakuNaija, we store the email address you sign in with, your display name, public
+              author slug, bio, avatar, any links you add, your country if you provide it, and (if you choose to add
+              one) an Airtm email address for future payouts. We also keep the articles and drafts you write, the
+              notes our editors leave on them, and a record of review decisions.
+            </p>
+            <p>
+              Sign-in is passwordless: we email you a one-time link that expires after 15 minutes. We store only a
+              hash of that link, never the link itself, and never your password (there isn&apos;t one). We keep the
+              IP address of a sign-in only as a one-way hash, so we can recognise abuse without holding the address
+              itself. Our transactional email is sent through Brevo.
+            </p>
+            <p>
+              You can export everything we hold about you, or delete your account, from your profile page. Deleting
+              your account removes your personal details and your unpublished drafts. Articles that have already been
+              published stay online and are shown as written by &quot;OtakuNaija Contributor&quot;, because other
+              people have linked to them; you can ask us to unpublish an article before deleting your account.
+            </p>
+
+            <h2>How we measure reads</h2>
+            <p>
+              For articles written by contributors we measure reads anonymously. Your browser sends one small signal
+              after the page has been visible for at least ten seconds and you have interacted with it. On our server
+              we combine a salt that changes every day with your IP address and a coarse browser family, and store only
+              the resulting hash. We do not store your IP address, your browser string, or anything that identifies
+              you, and the hash cannot be reversed into either. The hash is used to count one read per person per
+              article per day; raw measurements are deleted after 90 days, leaving only daily totals.
+            </p>
+
             <h2>Your rights</h2>
             <p>
               You can request access to, correction of, or deletion of any personal data we hold about you by

@@ -354,7 +354,11 @@ export async function getSubmissionForContributor(
   return rows[0] ?? null
 }
 
-export async function getSubmissionById(id: number): Promise<SubmissionRow | null> {
+/**
+ * Admin-only: reads a submission by id with NO contributor scoping.
+ * Contributor-facing code must use `getSubmissionForContributor`.
+ */
+export async function getSubmissionForAdmin(id: number): Promise<SubmissionRow | null> {
   const rows = (await sql`SELECT * FROM contributor_submissions WHERE id = ${id} LIMIT 1`) as unknown as SubmissionRow[]
   return rows[0] ?? null
 }

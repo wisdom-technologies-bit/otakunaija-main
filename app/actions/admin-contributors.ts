@@ -15,7 +15,7 @@ import {
   setContributorNotes,
   setContributorStatus,
   setContributorTrustLevel,
-  getSubmissionById,
+  getSubmissionForAdmin,
 } from "@/lib/contributors/repo"
 import {
   approveAndPublish,
@@ -57,7 +57,7 @@ export async function approveSubmissionAction(
   const id = Number(formData.get("id") ?? 0)
   if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "Missing submission id" }
 
-  const submission = await getSubmissionById(id)
+  const submission = await getSubmissionForAdmin(id)
   if (!submission) return { ok: false, message: "That submission was not found." }
 
   const contributor = await getContributorById(submission.contributor_id)
@@ -120,7 +120,7 @@ export async function requestChangesAction(
   if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "Missing submission id" }
   if (note.length < 10) return { ok: false, message: "Write a note the contributor can act on." }
 
-  const submission = await getSubmissionById(id)
+  const submission = await getSubmissionForAdmin(id)
   if (!submission) return { ok: false, message: "That submission was not found." }
 
   const changed = await requestChanges({
@@ -160,7 +160,7 @@ export async function rejectSubmissionAction(
   if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "Missing submission id" }
   if (!parsed.success) return { ok: false, message: parsed.error.issues[0]?.message ?? "Choose a reason" }
 
-  const submission = await getSubmissionById(id)
+  const submission = await getSubmissionForAdmin(id)
   if (!submission) return { ok: false, message: "That submission was not found." }
 
   const reason = parsed.data.detail
@@ -191,7 +191,7 @@ export async function unpublishSubmissionAction(formData: FormData): Promise<voi
   const id = Number(formData.get("id") ?? 0)
   if (!Number.isInteger(id) || id <= 0) return
 
-  const submission = await getSubmissionById(id)
+  const submission = await getSubmissionForAdmin(id)
   if (!submission) return
 
   const outcome = await unpublishContributorPost({
