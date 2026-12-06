@@ -281,3 +281,29 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/*
+ * Short desktop viewports (for example a 1366x768 laptop, where the page
+ * viewport is only about 600px tall) cannot fit a four-line display headline
+ * plus excerpt, meta row and CTA inside the 520px minimum hero. The display
+ * size was tied to viewport WIDTH only (7vw), so a wide-but-short window got the
+ * largest headline inside the shortest hero and the text block grew upward past
+ * the hero's top edge, where `overflow-hidden` cut the first line off.
+ *
+ * Tying the headline size to viewport height as well, and trimming the bottom
+ * padding a little, keeps the whole block inside the hero. Wide viewports keep
+ * the original 7vw sizing untouched.
+ *
+ * Scoped to the headline element only: `.hp-display` is also on the slide
+ * counter, which must keep its own 1.25rem size.
+ */
+@media (min-width: 768px) and (max-height: 820px) {
+  .home-premium .home-premium-hero h2.hp-display,
+  .home-premium .home-premium-hero p.hp-display {
+    font-size: clamp(2.5rem, min(7vw, 9.4svh), 6.5rem);
+  }
+
+  .home-premium .home-premium-hero-slide .hp-container {
+    padding-bottom: 5rem;
+  }
+}
