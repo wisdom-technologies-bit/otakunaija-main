@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { PostCard } from "@/components/post-card"
 import { loadMorePosts } from "@/app/actions/load-more-posts"
-import type { Post } from "@/lib/posts"
+import type { Post } from "@/lib/post-meta"
 import { Loader2 } from "lucide-react"
 
 export type ListingView = "grid" | "list"

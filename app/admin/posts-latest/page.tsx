@@ -10,7 +10,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { NewsAutomationPanel } from "@/components/admin/news-automation-panel"
-import { formatRelativeTime } from "@/lib/posts"
+import { formatRelativeTime } from "@/lib/post-meta"
 
 type NewsItem = {
   id: string | number

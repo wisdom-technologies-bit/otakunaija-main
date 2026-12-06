@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { ChevronRight, Menu, Search, Sparkles, X } from "lucide-react";
-import { CATEGORIES } from "@/lib/posts";
+import { CATEGORIES } from "@/lib/post-meta";
 import { Button } from "@/components/ui/button";
 import { SearchBar } from "@/components/search-bar";
 import { EpisodesSearchBar } from "@/components/episodes/episodes-search-bar";

@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
-import { formatRelativeTime } from "@/lib/posts"
+import { formatRelativeTime } from "@/lib/post-meta"
 
 type AutomationRow = {
   id: number
