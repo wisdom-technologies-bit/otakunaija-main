@@ -169,3 +169,8 @@ SELECT p.id,
   CROSS JOIN generate_series(current_date - 44, current_date, interval '1 day') AS d
  WHERE p.slug IN ('solo-leveling-season-3-everything-we-know', 'best-shonen-anime-for-beginners')
 ON CONFLICT (post_id, day) DO NOTHING;
+
+-- A suspended contributor: the studio must block them on the next request.
+INSERT INTO contributors (email, display_name, slug, status, terms_version, terms_accepted_at)
+VALUES ('suspended@example.com', 'Sam Suspended', 'sam-suspended', 'suspended', '2026-02-01-draft-1', now())
+ON CONFLICT (email) DO UPDATE SET status = 'suspended';

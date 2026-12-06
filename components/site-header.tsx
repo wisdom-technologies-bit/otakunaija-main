@@ -29,7 +29,7 @@ export function SiteHeader() {
   });
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-border/70 bg-background/90 shadow-[0_8px_30px_-24px_hsl(var(--primary))] backdrop-blur-xl supports-[backdrop-filter]:bg-background/75">
+    <header data-testid="site-header" className="sticky top-0 z-40 w-full border-b border-border/70 bg-background/90 shadow-[0_8px_30px_-24px_hsl(var(--primary))] backdrop-blur-xl supports-[backdrop-filter]:bg-background/75">
       <div className="h-0.5 w-full bg-gradient-to-r from-transparent via-primary to-transparent opacity-80" />
       <div className="mx-auto flex h-[4.25rem] max-w-7xl items-center gap-3 px-4 md:px-6">
         <Link

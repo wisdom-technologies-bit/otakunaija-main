@@ -671,3 +671,49 @@ export async function findPendingEdit(contributorId: number, postId: number): Pr
   `) as unknown as SubmissionRow[]
   return rows[0] ?? null
 }
+
+/**
+ * Deletes a draft. Only a draft or a withdrawn row can be deleted, and only by
+ * its owner: a submitted or published article has to go through the review
+ * flow, never a quiet delete.
+ */
+export async function deleteDraft(id: number, contributorId: number): Promise<boolean> {
+  const rows = (await sql`
+    DELETE FROM contributor_submissions
+     WHERE id = ${id}
+       AND contributor_id = ${contributorId}
+       AND status IN ('draft', 'withdrawn')
+    RETURNING id
+  `) as { id: number }[]
+  return rows.length > 0
+}
+
+/**
+ * Duplicates a submission as a fresh draft. The copy keeps the content and the
+ * metadata but starts at version 1 with no post link, so it can never touch the
+ * published article.
+ */
+export async function duplicateSubmission(id: number, contributorId: number): Promise<SubmissionRow | null> {
+  const rows = (await sql`
+    INSERT INTO contributor_submissions
+      (contributor_id, title, excerpt, content_md, cover_image, cover_credit,
+       category, tags, sources, status, word_count)
+    SELECT contributor_id,
+           left(title, 180) || ' (copy)',
+           excerpt,
+           content_md,
+           cover_image,
+           cover_credit,
+           category,
+           tags,
+           sources,
+           'draft',
+           word_count
+      FROM contributor_submissions
+     WHERE id = ${id}
+       AND contributor_id = ${contributorId}
+       AND status IN ('draft', 'submitted', 'changes_requested', 'approved', 'rejected', 'withdrawn')
+    RETURNING *
+  `) as unknown as SubmissionRow[]
+  return rows[0] ?? null
+}
