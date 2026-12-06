@@ -423,7 +423,7 @@ export const contributorSubmissions = pgTable('contributor_submissions', {
   tags: text('tags').array().notNull().default([]),
   sources: jsonb('sources').$type<{ url: string; label: string }[]>().notNull().default([]),
   status: text('status').notNull().default('draft').$type<
-    'draft' | 'submitted' | 'changes_requested' | 'approved' | 'rejected' | 'withdrawn'
+    'draft' | 'submitted' | 'changes_requested' | 'approved' | 'rejected' | 'withdrawn' | 'unpublished'
   >(),
   editorNote: text('editor_note'),
   version: integer('version').notNull().default(1),

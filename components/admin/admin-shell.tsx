@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { LayoutDashboard, FileText, Mail, Users, LogOut, Plus, ExternalLink, User, Folder, Film, Newspaper, GitMerge, Send, Megaphone } from "lucide-react"
+import { LayoutDashboard, FileText, Mail, Users, LogOut, Plus, ExternalLink, User, Folder, Film, Newspaper, GitMerge, Send, Megaphone, Inbox, PenLine } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { logoutAction } from "@/app/actions/admin"
@@ -11,6 +11,8 @@ import { ThemeToggle } from "@/components/theme-toggle"
 const NAV = [
   { href: "/admin", label: "Dashboard", icon: LayoutDashboard, exact: true },
   { href: "/admin/posts", label: "Posts", icon: FileText },
+  { href: "/admin/submissions", label: "Submissions", icon: Inbox },
+  { href: "/admin/contributors", label: "Contributors", icon: PenLine },
   { href: "/admin/posts-latest", label: "Latest Headlines", icon: Newspaper },
   { href: "/admin/creators", label: "Creators", icon: User },
   { href: "/admin/series", label: "Series", icon: Folder },

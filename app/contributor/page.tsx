@@ -23,6 +23,7 @@ const STATUS_LABEL: Record<SubmissionStatus, string> = {
   approved: "Published",
   rejected: "Not accepted",
   withdrawn: "Withdrawn",
+  unpublished: "Unpublished by an editor",
 }
 
 const STATUS_STYLE: Record<SubmissionStatus, string> = {
@@ -32,6 +33,7 @@ const STATUS_STYLE: Record<SubmissionStatus, string> = {
   approved: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
   rejected: "bg-destructive/15 text-destructive",
   withdrawn: "bg-muted text-foreground/60",
+  unpublished: "bg-muted text-foreground/60",
 }
 
 const REASON_LABEL: Record<string, string> = {

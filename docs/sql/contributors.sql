@@ -136,9 +136,11 @@ CREATE TABLE IF NOT EXISTS contributor_submissions (
   sources        jsonb        NOT NULL DEFAULT '[]'::jsonb
                               CHECK (jsonb_typeof(sources) = 'array'
                                      AND jsonb_array_length(sources) <= 10),
+  -- 'unpublished' is set by an admin who removed a live post; the row keeps the
+  -- content so it can be published again.
   status         text         NOT NULL DEFAULT 'draft'
                               CHECK (status IN ('draft', 'submitted', 'changes_requested',
-                                                'approved', 'rejected', 'withdrawn')),
+                                                'approved', 'rejected', 'withdrawn', 'unpublished')),
   editor_note    text         CHECK (editor_note IS NULL OR char_length(editor_note) <= 5000),
   version        integer      NOT NULL DEFAULT 1 CHECK (version >= 1),
   word_count     integer      NOT NULL DEFAULT 0 CHECK (word_count >= 0),

@@ -26,6 +26,28 @@ type HastNode = {
   value?: string
 }
 
+/**
+ * Removes raw HTML nodes from the markdown AST.
+ *
+ * Without this, react-markdown (correctly, and safely) renders raw HTML as
+ * escaped text: `<script>` shows up as the literal characters. Safe, but ugly
+ * and confusing in a preview. Publish-time sanitisation already strips raw HTML,
+ * so dropping it here makes the preview match what will be stored.
+ */
+function remarkDropHtml() {
+  return (tree: HastNode) => {
+    const walk = (node: HastNode) => {
+      if (!node.children) return
+      node.children = node.children.filter((child) => {
+        if (child.type === "html") return false
+        walk(child)
+        return true
+      })
+    }
+    walk(tree)
+  }
+}
+
 function imageHostAllowed(src: string, hosts: string[]): boolean {
   try {
     const url = new URL(decodeHtmlEntities(src))
@@ -66,7 +88,7 @@ export function ContributorMarkdown({
 
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={[remarkGfm, remarkDropHtml as never]}
       rehypePlugins={[
         rehypeSanitize(contributorSanitizeSchema),
         [rehypeRestrictImages, { hosts }],

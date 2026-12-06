@@ -44,6 +44,7 @@ export type SubmissionStatus =
   | "approved"
   | "rejected"
   | "withdrawn"
+  | "unpublished"
 
 export type SubmissionRow = {
   id: number
