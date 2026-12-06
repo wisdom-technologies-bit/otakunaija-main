@@ -40,15 +40,6 @@ const rejectReasonSchema = z.object({
   detail: z.string().trim().max(2000).optional().default(""),
 })
 
-const REJECT_REASONS = [
-  "Copied or insufficiently original",
-  "Not anime or manga related",
-  "Factually wrong or unsourced",
-  "Guidelines breach (hate, piracy, defamation)",
-  "Unlabelled promotion",
-  "Too thin or low quality",
-] as const
-
 export async function approveSubmissionAction(
   _prev: AdminActionState | null,
   formData: FormData,
@@ -259,5 +250,3 @@ export async function saveContributorNotesAction(formData: FormData): Promise<vo
   await setContributorNotes(id, notes)
   revalidatePath(`/admin/contributors/${id}`)
 }
-
-export const REJECTION_REASONS = REJECT_REASONS

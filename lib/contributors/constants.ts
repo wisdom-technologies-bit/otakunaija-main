@@ -172,3 +172,18 @@ export const SIGNIN_RATE_LIMITS = {
   perEmailPerHour: 3,
   globalPerHour: 200,
 } as const
+
+/**
+ * Rejection reasons an editor must pick from. Data, so it lives here: a
+ * `"use server"` module may only export async functions.
+ */
+export const REJECTION_REASONS = [
+  "Copied or insufficiently original",
+  "Not anime or manga related",
+  "Factually wrong or unsourced",
+  "Guidelines breach (hate, piracy, defamation)",
+  "Unlabelled promotion",
+  "Too thin or low quality",
+] as const
+
+export type RejectionReason = (typeof REJECTION_REASONS)[number]
