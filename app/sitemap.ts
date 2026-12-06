@@ -20,6 +20,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/privacy`, changeFrequency: "yearly", priority: 0.3 },
     { url: `${BASE}/terms`, changeFrequency: "yearly", priority: 0.3 },
     { url: `${BASE}/polls`, changeFrequency: "daily", priority: 0.8 },
+    // Public contributor pages. /contributors/join and /contributors/verify are
+    // intentionally absent: they are noindex.
+    { url: `${BASE}/contributors`, changeFrequency: "weekly", priority: 0.7 },
+    { url: `${BASE}/contributors/guidelines`, changeFrequency: "monthly", priority: 0.4 },
+    { url: `${BASE}/contributors/terms`, changeFrequency: "monthly", priority: 0.3 },
   ]
 
   const categoryRoutes: MetadataRoute.Sitemap = BLOG_CATEGORIES.map((c) => ({

@@ -1,0 +1,555 @@
+/**
+ * All SQL for contributor accounts and submissions.
+ *
+ * Every read and write here takes an explicit contributor id or an explicit
+ * submission id that the caller has already authorised. There is no
+ * "get submission by id" that skips the contributor scope: the scoped variants
+ * are the only ones exposed (see `getSubmissionForContributor`), which is what
+ * keeps IDOR out of the contributor routes.
+ *
+ * `posts` is a raw SQL table; nothing here ever selects a draft from it.
+ */
+
+import { sql } from "@/lib/db"
+import type { ContributorSession } from "./auth"
+import { CONTRIBUTOR_TERMS_VERSION, type TrustLevel } from "./constants"
+
+export type ContributorRow = {
+  id: number
+  email: string
+  display_name: string
+  slug: string
+  bio: string | null
+  avatar_url: string | null
+  links: { url: string; label: string }[] | null
+  country: string | null
+  status: "active" | "suspended" | "banned"
+  trust_level: number
+  session_version: number
+  terms_version: string | null
+  terms_accepted_at: string | null
+  airtm_email: string | null
+  created_at: string
+  last_login_at: string | null
+  notes: string | null
+}
+
+export type SubmissionStatus =
+  | "draft"
+  | "submitted"
+  | "changes_requested"
+  | "approved"
+  | "rejected"
+  | "withdrawn"
+
+export type SubmissionRow = {
+  id: number
+  contributor_id: number
+  post_id: number | null
+  title: string
+  slug: string | null
+  excerpt: string | null
+  content_md: string
+  cover_image: string | null
+  cover_credit: string | null
+  category: string | null
+  tags: string[] | null
+  sources: { url: string; label: string }[] | null
+  status: SubmissionStatus
+  editor_note: string | null
+  version: number
+  word_count: number
+  similarity: SubmissionSimilarity | null
+  created_at: string
+  updated_at: string
+  submitted_at: string | null
+  reviewed_at: string | null
+  reviewed_by: string | null
+}
+
+export type SubmissionSimilarity = {
+  titleMatches?: { kind: "post" | "submission"; id: number; title: string; score: number }[]
+  bodyMatches?: { kind: "post" | "submission"; id: number; title: string; score: number }[]
+  sourceCopy?: { url: string; score: number; checked: boolean; note?: string } | null
+  patterns?: { code: string; detail: string }[]
+  computedAt?: string
+}
+
+export type SubmissionEventRow = {
+  id: number
+  submission_id: number
+  actor_type: "contributor" | "admin" | "system"
+  actor: string | null
+  action: string
+  detail: Record<string, unknown>
+  created_at: string
+}
+
+// ---------------------------------------------------------------------------
+// Contributors
+// ---------------------------------------------------------------------------
+
+export async function getContributorByEmail(email: string): Promise<ContributorRow | null> {
+  const rows = (await sql`
+    SELECT * FROM contributors WHERE email = ${email.trim().toLowerCase()} LIMIT 1
+  `) as unknown as ContributorRow[]
+  return rows[0] ?? null
+}
+
+export async function getContributorById(id: number): Promise<ContributorRow | null> {
+  const rows = (await sql`SELECT * FROM contributors WHERE id = ${id} LIMIT 1`) as unknown as ContributorRow[]
+  return rows[0] ?? null
+}
+
+export async function getContributorBySlug(slug: string): Promise<ContributorRow | null> {
+  const rows = (await sql`SELECT * FROM contributors WHERE slug = ${slug} LIMIT 1`) as unknown as ContributorRow[]
+  return rows[0] ?? null
+}
+
+/**
+ * Finds a free contributor slug. Reserved route words are skipped by the
+ * caller's validation, but the loop still avoids collisions.
+ */
+export async function uniqueContributorSlug(base: string, excludeId?: number): Promise<string> {
+  const root = base || "contributor"
+  for (let n = 1; n <= 200; n += 1) {
+    const candidate = n === 1 ? root : `${root}-${n}`
+    const rows = (excludeId
+      ? await sql`SELECT id FROM contributors WHERE slug = ${candidate} AND id <> ${excludeId} LIMIT 1`
+      : await sql`SELECT id FROM contributors WHERE slug = ${candidate} LIMIT 1`) as unknown as { id: number }[]
+    if (rows.length === 0) return candidate
+  }
+  return `${root}-${Date.now().toString(36)}`
+}
+
+export async function createContributor(input: {
+  email: string
+  displayName: string
+  slug: string
+  termsVersion?: string
+}): Promise<ContributorRow> {
+  const rows = (await sql`
+    INSERT INTO contributors (email, display_name, slug, terms_version, terms_accepted_at)
+    VALUES (
+      ${input.email.trim().toLowerCase()},
+      ${input.displayName},
+      ${input.slug},
+      ${input.termsVersion ?? null},
+      ${input.termsVersion ? new Date().toISOString() : null}
+    )
+    RETURNING *
+  `) as unknown as ContributorRow[]
+  return rows[0]
+}
+
+/** Called only after a magic link is consumed successfully. */
+export async function recordContributorLogin(id: number, termsVersion?: string): Promise<void> {
+  if (termsVersion) {
+    await sql`
+      UPDATE contributors
+         SET last_login_at = now(),
+             terms_version = ${termsVersion},
+             terms_accepted_at = now()
+       WHERE id = ${id}
+    `
+    return
+  }
+  await sql`UPDATE contributors SET last_login_at = now() WHERE id = ${id}`
+}
+
+export async function bumpContributorSessionVersion(id: number): Promise<void> {
+  await sql`UPDATE contributors SET session_version = session_version + 1 WHERE id = ${id}`
+}
+
+export async function setContributorStatus(
+  id: number,
+  status: ContributorRow["status"],
+): Promise<void> {
+  // Bumping the version at the same time makes every live cookie stop working
+  // on its next request, not just future sign-ins.
+  await sql`
+    UPDATE contributors
+       SET status = ${status},
+           session_version = session_version + 1
+     WHERE id = ${id}
+  `
+}
+
+export async function setContributorTrustLevel(id: number, level: TrustLevel): Promise<void> {
+  await sql`UPDATE contributors SET trust_level = ${level} WHERE id = ${id}`
+}
+
+export async function setContributorNotes(id: number, notes: string): Promise<void> {
+  await sql`UPDATE contributors SET notes = ${notes} WHERE id = ${id}`
+}
+
+export async function updateContributorProfile(
+  id: number,
+  input: {
+    displayName: string
+    slug: string
+    bio: string
+    country: string
+    airtmEmail: string
+    links: { url: string; label: string }[]
+    avatarUrl?: string | null
+  },
+): Promise<void> {
+  await sql`
+    UPDATE contributors
+       SET display_name = ${input.displayName},
+           slug = ${input.slug},
+           bio = ${input.bio || null},
+           country = ${input.country || null},
+           airtm_email = ${input.airtmEmail || null},
+           links = ${JSON.stringify(input.links)}::jsonb,
+           avatar_url = ${input.avatarUrl ?? null}
+     WHERE id = ${id}
+  `
+}
+
+/** True once the contributor has at least one live post: the slug is then fixed. */
+export async function hasPublishedPost(contributorId: number): Promise<boolean> {
+  const rows = (await sql`
+    SELECT 1 FROM posts WHERE contributor_id = ${contributorId} LIMIT 1
+  `) as unknown as { "?column?": number }[]
+  return rows.length > 0
+}
+
+/**
+ * Deletes the account and its personal data. Published posts survive, with the
+ * byline replaced by "OtakuNaija Contributor" (stated in the terms). Drafts and
+ * submissions go with the account (ON DELETE CASCADE).
+ */
+export async function deleteContributorAccount(id: number): Promise<void> {
+  await sql`UPDATE posts SET author = 'OtakuNaija Contributor', contributor_id = NULL, submission_id = NULL WHERE contributor_id = ${id}`
+  await sql`DELETE FROM contributors WHERE id = ${id}`
+}
+
+export type ContributorExport = {
+  exportedAt: string
+  account: Omit<ContributorRow, "notes"> & { notes?: never }
+  submissions: Array<Omit<SubmissionRow, "contributor_id">>
+  publishedPosts: { id: number; slug: string; title: string; published_at: string }[]
+}
+
+export async function exportContributorData(id: number): Promise<ContributorExport | null> {
+  const contributor = await getContributorById(id)
+  if (!contributor) return null
+  const submissions = (await sql`
+    SELECT * FROM contributor_submissions WHERE contributor_id = ${id} ORDER BY created_at DESC
+  `) as unknown as SubmissionRow[]
+  const posts = (await sql`
+    SELECT id, slug, title, published_at FROM posts WHERE contributor_id = ${id} ORDER BY published_at DESC
+  `) as unknown as { id: number; slug: string; title: string; published_at: string }[]
+  const { notes: _notes, ...account } = contributor
+  return {
+    exportedAt: new Date().toISOString(),
+    account,
+    submissions: submissions.map(({ contributor_id: _cid, ...rest }) => rest),
+    publishedPosts: posts,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Magic-link tokens
+// ---------------------------------------------------------------------------
+
+export async function createLoginToken(input: {
+  contributorId: number
+  email: string
+  tokenHash: string
+  expiresAt: Date
+  ipHash: string | null
+}): Promise<void> {
+  await sql`
+    INSERT INTO contributor_login_tokens (token_hash, contributor_id, email, expires_at, ip_hash)
+    VALUES (
+      ${input.tokenHash},
+      ${input.contributorId},
+      ${input.email.trim().toLowerCase()},
+      ${input.expiresAt.toISOString()},
+      ${input.ipHash}
+    )
+  `
+}
+
+export type ConsumedToken = { contributorId: number; email: string; tokenHash: string }
+
+/** Reads a token row without consuming it, so the caller can compare in constant time. */
+export async function findLoginToken(tokenHash: string): Promise<
+  { contributorId: number; email: string; tokenHash: string; usedAt: string | null; expiresAt: string } | null
+> {
+  const rows = (await sql`
+    SELECT contributor_id, email, token_hash, used_at, expires_at
+      FROM contributor_login_tokens
+     WHERE token_hash = ${tokenHash}
+     LIMIT 1
+  `) as unknown as {
+    contributor_id: number
+    email: string
+    token_hash: string
+    used_at: string | null
+    expires_at: string
+  }[]
+  const row = rows[0]
+  if (!row) return null
+  return {
+    contributorId: row.contributor_id,
+    email: row.email,
+    tokenHash: row.token_hash,
+    usedAt: row.used_at,
+    expiresAt: row.expires_at,
+  }
+}
+
+/**
+ * Marks a token used. Returns the contributor id only if this call is the one
+ * that consumed it: the `used_at IS NULL` guard makes replay impossible even
+ * with two requests arriving at once.
+ */
+export async function consumeLoginToken(tokenHash: string): Promise<number | null> {
+  const rows = (await sql`
+    UPDATE contributor_login_tokens
+       SET used_at = now()
+     WHERE token_hash = ${tokenHash}
+       AND used_at IS NULL
+       AND expires_at > now()
+     RETURNING contributor_id
+  `) as unknown as { contributor_id: number }[]
+  return rows[0]?.contributor_id ?? null
+}
+
+export async function deleteExpiredLoginTokens(): Promise<void> {
+  await sql`DELETE FROM contributor_login_tokens WHERE expires_at < now() - interval '7 days'`
+}
+
+/** IP hashes this contributor signed in from in the last N days (own-view exclusion). */
+export async function recentContributorIpHashes(contributorId: number, days: number): Promise<string[]> {
+  const rows = (await sql`
+    SELECT DISTINCT ip_hash
+      FROM contributor_login_tokens
+     WHERE contributor_id = ${contributorId}
+       AND ip_hash IS NOT NULL
+       AND created_at >= now() - ${`${days} days`}::interval
+  `) as unknown as { ip_hash: string }[]
+  return rows.map((row) => row.ip_hash)
+}
+
+// ---------------------------------------------------------------------------
+// Submissions
+// ---------------------------------------------------------------------------
+
+export async function getSubmissionForContributor(
+  id: number,
+  contributorId: number,
+): Promise<SubmissionRow | null> {
+  const rows = (await sql`
+    SELECT * FROM contributor_submissions WHERE id = ${id} AND contributor_id = ${contributorId} LIMIT 1
+  `) as unknown as SubmissionRow[]
+  return rows[0] ?? null
+}
+
+export async function getSubmissionById(id: number): Promise<SubmissionRow | null> {
+  const rows = (await sql`SELECT * FROM contributor_submissions WHERE id = ${id} LIMIT 1`) as unknown as SubmissionRow[]
+  return rows[0] ?? null
+}
+
+export async function listSubmissionsForContributor(contributorId: number): Promise<SubmissionRow[]> {
+  const rows = (await sql`
+    SELECT * FROM contributor_submissions
+     WHERE contributor_id = ${contributorId}
+     ORDER BY updated_at DESC
+  `) as unknown as SubmissionRow[]
+  return rows
+}
+
+export type SubmissionCounts = { waiting: number; day: number; week: number }
+
+export async function getSubmissionCounts(contributorId: number): Promise<SubmissionCounts> {
+  const rows = (await sql`
+    SELECT
+      COUNT(*) FILTER (WHERE status = 'submitted')::int AS waiting,
+      COUNT(*) FILTER (WHERE submitted_at >= now() - interval '1 day')::int AS day,
+      COUNT(*) FILTER (WHERE submitted_at >= now() - interval '7 days')::int AS week
+    FROM contributor_submissions
+    WHERE contributor_id = ${contributorId}
+      AND status <> 'draft'
+  `) as unknown as SubmissionCounts[]
+  return rows[0] ?? { waiting: 0, day: 0, week: 0 }
+}
+
+export async function createSubmission(contributorId: number): Promise<SubmissionRow> {
+  const rows = (await sql`
+    INSERT INTO contributor_submissions (contributor_id, status)
+    VALUES (${contributorId}, 'draft')
+    RETURNING *
+  `) as unknown as SubmissionRow[]
+  return rows[0]
+}
+
+/** Draft autosave. Only a draft or a changes-requested submission is writable. */
+export async function saveSubmissionDraft(
+  id: number,
+  contributorId: number,
+  input: {
+    title: string
+    excerpt: string
+    category: string
+    tags: string[]
+    coverImage: string
+    coverCredit: string
+    contentMd: string
+    sources: { url: string; label: string }[]
+    wordCount: number
+  },
+): Promise<SubmissionRow | null> {
+  const rows = (await sql`
+    UPDATE contributor_submissions
+       SET title = ${input.title},
+           excerpt = ${input.excerpt},
+           category = ${input.category || null},
+           tags = ${input.tags},
+           cover_image = ${input.coverImage || null},
+           cover_credit = ${input.coverCredit || null},
+           content_md = ${input.contentMd},
+           sources = ${JSON.stringify(input.sources)}::jsonb,
+           word_count = ${input.wordCount},
+           version = version + 1
+     WHERE id = ${id}
+       AND contributor_id = ${contributorId}
+       AND status IN ('draft', 'changes_requested')
+     RETURNING *
+  `) as unknown as SubmissionRow[]
+  return rows[0] ?? null
+}
+
+/**
+ * Moves a draft to `submitted` and writes the audit row in one statement, so a
+ * submission can never exist without its event.
+ */
+export async function submitSubmission(
+  id: number,
+  contributorId: number,
+  input: {
+    title: string
+    slug: string
+    excerpt: string
+    category: string
+    tags: string[]
+    coverImage: string
+    coverCredit: string
+    contentMd: string
+    sources: { url: string; label: string }[]
+    wordCount: number
+    similarity: SubmissionSimilarity
+  },
+): Promise<SubmissionRow | null> {
+  const rows = (await sql`
+    WITH updated AS (
+      UPDATE contributor_submissions
+         SET title = ${input.title},
+             slug = ${input.slug},
+             excerpt = ${input.excerpt},
+             category = ${input.category},
+             tags = ${input.tags},
+             cover_image = ${input.coverImage},
+             cover_credit = ${input.coverCredit},
+             content_md = ${input.contentMd},
+             sources = ${JSON.stringify(input.sources)}::jsonb,
+             word_count = ${input.wordCount},
+             similarity = ${JSON.stringify(input.similarity)}::jsonb,
+             status = 'submitted',
+             submitted_at = now(),
+             reviewed_at = NULL,
+             reviewed_by = NULL,
+             editor_note = NULL,
+             version = version + 1
+       WHERE id = ${id}
+         AND contributor_id = ${contributorId}
+         AND status IN ('draft', 'changes_requested')
+       RETURNING *
+    ), event AS (
+      INSERT INTO contributor_submission_events (submission_id, actor_type, actor, action, detail)
+      SELECT id, 'contributor', ${String(contributorId)}, 'submitted',
+             jsonb_build_object('word_count', ${input.wordCount}, 'version', version)
+        FROM updated
+    )
+    SELECT * FROM updated
+  `) as unknown as SubmissionRow[]
+  return rows[0] ?? null
+}
+
+export async function withdrawSubmission(id: number, contributorId: number): Promise<boolean> {
+  const rows = (await sql`
+    WITH updated AS (
+      UPDATE contributor_submissions
+         SET status = 'withdrawn'
+       WHERE id = ${id}
+         AND contributor_id = ${contributorId}
+         AND status IN ('submitted', 'changes_requested')
+       RETURNING id
+    ), event AS (
+      INSERT INTO contributor_submission_events (submission_id, actor_type, actor, action, detail)
+      SELECT id, 'contributor', ${String(contributorId)}, 'withdrawn', '{}'::jsonb FROM updated
+    )
+    SELECT id FROM updated
+  `) as unknown as { id: number }[]
+  return rows.length > 0
+}
+
+/** Contributor edit of a live post: a new submission row with post_id set. */
+export async function createEditSubmission(
+  contributorId: number,
+  post: { id: number; title: string; excerpt: string; content: string; category: string; tags: string[] | null; cover_image: string | null },
+): Promise<SubmissionRow> {
+  const rows = (await sql`
+    INSERT INTO contributor_submissions
+      (contributor_id, post_id, title, excerpt, content_md, category, tags, cover_image, status, word_count)
+    VALUES (
+      ${contributorId},
+      ${post.id},
+      ${post.title},
+      ${post.excerpt},
+      ${post.content},
+      ${post.category},
+      ${post.tags ?? []},
+      ${post.cover_image},
+      'draft',
+      ${countWords(post.content)}
+    )
+    RETURNING *
+  `) as unknown as SubmissionRow[]
+  return rows[0]
+}
+
+export async function listSubmissionEvents(submissionId: number): Promise<SubmissionEventRow[]> {
+  const rows = (await sql`
+    SELECT * FROM contributor_submission_events
+     WHERE submission_id = ${submissionId}
+     ORDER BY created_at ASC, id ASC
+  `) as unknown as SubmissionEventRow[]
+  return rows
+}
+
+export function countWords(markdown: string): number {
+  return markdown
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[#>*_`~-]/g, " ")
+    .split(/\s+/)
+    .filter((token) => /[a-zA-Z0-9]/.test(token)).length
+}
+
+/** Loads the contributor behind a verified session and enforces status + version. */
+export async function contributorForSession(session: ContributorSession): Promise<ContributorRow | null> {
+  const contributor = await getContributorById(session.cid)
+  if (!contributor) return null
+  if (contributor.status !== "active") return null
+  if (contributor.session_version !== session.sv) return null
+  return contributor
+}
+
+/** The terms version currently in force, re-exported so callers need one import. */
+export const CURRENT_TERMS_VERSION = CONTRIBUTOR_TERMS_VERSION

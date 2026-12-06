@@ -6,7 +6,8 @@ export default function robots(): MetadataRoute.Robots {
       {
         userAgent: "*",
         allow: "/",
-        disallow: ["/api/"],
+        // Private areas: also marked noindex on the pages themselves.
+        disallow: ["/api/", "/contributor", "/contributors/join", "/contributors/verify"],
       },
     ],
     sitemap: "https://otakunaija.name.ng/sitemap.xml",
