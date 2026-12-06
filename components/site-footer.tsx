@@ -55,6 +55,11 @@ export function SiteFooter() {
                   Contact
                 </Link>
               </li>
+              <li>
+                <Link href="/contributors" className="text-muted-foreground hover:text-primary">
+                  Write for OtakuNaija
+                </Link>
+              </li>
             </ul>
           </div>
 
