@@ -14,7 +14,7 @@ const OTHER_HEX_64 = "b".repeat(64)
 
 describe("contributorSessionSecret", () => {
   it("accepts 64 hex characters", () => {
-    expect(contributorSessionSecret({ CONTRIBUTOR_SESSION_SECRET: HEX_64 } as NodeJS.ProcessEnv)).toEqual({
+    expect(contributorSessionSecret({ CONTRIBUTOR_SESSION_SECRET: HEX_64 } as unknown as unknown as NodeJS.ProcessEnv)).toEqual({
       ok: true,
       secret: HEX_64,
     })
@@ -22,31 +22,31 @@ describe("contributorSessionSecret", () => {
 
   it("fails closed in production when the secret is missing", () => {
     expect(
-      contributorSessionSecret({ NODE_ENV: "production" } as NodeJS.ProcessEnv),
+      contributorSessionSecret({ NODE_ENV: "production" } as unknown as unknown as NodeJS.ProcessEnv),
     ).toEqual({ ok: false, reason: "missing" })
   })
 
   it("fails closed in every environment when the secret is malformed", () => {
     expect(
-      contributorSessionSecret({ NODE_ENV: "development", CONTRIBUTOR_SESSION_SECRET: "short" } as NodeJS.ProcessEnv),
+      contributorSessionSecret({ NODE_ENV: "development", CONTRIBUTOR_SESSION_SECRET: "short" } as unknown as unknown as NodeJS.ProcessEnv),
     ).toEqual({ ok: false, reason: "malformed" })
     expect(
       contributorSessionSecret({
         NODE_ENV: "production",
         CONTRIBUTOR_SESSION_SECRET: "z".repeat(64),
-      } as NodeJS.ProcessEnv),
+      } as unknown as unknown as NodeJS.ProcessEnv),
     ).toEqual({ ok: false, reason: "malformed" })
   })
 
   it("allows a documented dev fallback outside production only", () => {
-    const result = contributorSessionSecret({ NODE_ENV: "development" } as NodeJS.ProcessEnv)
+    const result = contributorSessionSecret({ NODE_ENV: "development" } as unknown as unknown as NodeJS.ProcessEnv)
     expect(result.ok).toBe(true)
     if (result.ok) expect(result.secret).toContain("dev")
   })
 })
 
 describe("contributor session token", () => {
-  const env = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as NodeJS.ProcessEnv
+  const env = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as unknown as NodeJS.ProcessEnv
 
   it("round-trips and carries id + session version", async () => {
     const created = await createContributorSessionToken(42, 3, { env, now: 1_000 })
@@ -76,14 +76,14 @@ describe("contributor session token", () => {
     if (!created.ok) throw new Error("token not created")
     expect(
       await verifyContributorSessionToken(created.token, {
-        env: { CONTRIBUTOR_SESSION_SECRET: OTHER_HEX_64 } as NodeJS.ProcessEnv,
+        env: { CONTRIBUTOR_SESSION_SECRET: OTHER_HEX_64 } as unknown as NodeJS.ProcessEnv,
       }),
     ).toBeNull()
   })
 
   it("refuses to create a token when production has no secret", async () => {
     const created = await createContributorSessionToken(42, 1, {
-      env: { NODE_ENV: "production" } as NodeJS.ProcessEnv,
+      env: { NODE_ENV: "production" } as unknown as NodeJS.ProcessEnv,
     })
     expect(created).toEqual({ ok: false, reason: "missing" })
   })
@@ -93,20 +93,22 @@ describe("admin and contributor sessions are not interchangeable", () => {
   const originalSessionSecret = process.env.SESSION_SECRET
   const originalNodeEnv = process.env.NODE_ENV
 
+  const mutableEnv = process.env as Record<string, string | undefined>
+
   beforeEach(() => {
-    process.env.SESSION_SECRET = "admin-secret-for-tests"
-    process.env.NODE_ENV = "test"
+    mutableEnv.SESSION_SECRET = "admin-secret-for-tests"
+    mutableEnv.NODE_ENV = "test"
   })
 
   afterEach(() => {
-    if (originalSessionSecret === undefined) delete process.env.SESSION_SECRET
-    else process.env.SESSION_SECRET = originalSessionSecret
-    if (originalNodeEnv === undefined) delete process.env.NODE_ENV
-    else process.env.NODE_ENV = originalNodeEnv
+    if (originalSessionSecret === undefined) delete mutableEnv.SESSION_SECRET
+    else mutableEnv.SESSION_SECRET = originalSessionSecret
+    if (originalNodeEnv === undefined) delete mutableEnv.NODE_ENV
+    else mutableEnv.NODE_ENV = originalNodeEnv
   })
 
   it("does not accept a contributor cookie as an admin session", async () => {
-    const contributorEnv = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as NodeJS.ProcessEnv
+    const contributorEnv = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as unknown as NodeJS.ProcessEnv
     const created = await createContributorSessionToken(7, 1, { env: contributorEnv })
     if (!created.ok) throw new Error("token not created")
 
@@ -118,7 +120,7 @@ describe("admin and contributor sessions are not interchangeable", () => {
     const adminToken = await createSessionToken("support@otakunaija.name.ng")
     expect(
       await verifyContributorSessionToken(adminToken, {
-        env: { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as NodeJS.ProcessEnv,
+        env: { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as unknown as NodeJS.ProcessEnv,
       }),
     ).toBeNull()
   })
@@ -126,16 +128,17 @@ describe("admin and contributor sessions are not interchangeable", () => {
   it("does not accept a contributor token even when it is signed with the admin secret", async () => {
     // Craft a token whose HMAC would verify under SESSION_SECRET but whose
     // payload is a contributor payload: the `typ` check must still reject it.
-    const previous = process.env.SESSION_SECRET
-    process.env.SESSION_SECRET = HEX_64
+    const mutable = process.env as Record<string, string | undefined>
+    const previous = mutable.SESSION_SECRET
+    mutable.SESSION_SECRET = HEX_64
     try {
-      const env = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as NodeJS.ProcessEnv
+      const env = { CONTRIBUTOR_SESSION_SECRET: HEX_64 } as unknown as NodeJS.ProcessEnv
       const created = await createContributorSessionToken(9, 1, { env })
       if (!created.ok) throw new Error("token not created")
       // Same key, same HMAC, but the payload has no `email`: still refused.
       expect(await verifySessionToken(created.token)).toBeNull()
     } finally {
-      process.env.SESSION_SECRET = previous
+      mutable.SESSION_SECRET = previous
     }
   })
 })

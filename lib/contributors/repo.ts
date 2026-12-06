@@ -13,6 +13,9 @@
 import { sql } from "@/lib/db"
 import type { ContributorSession } from "./auth"
 import { CONTRIBUTOR_TERMS_VERSION, type TrustLevel } from "./constants"
+import { countWords } from "./words"
+
+export { countWords }
 
 export type ContributorRow = {
   id: number
@@ -532,16 +535,6 @@ export async function listSubmissionEvents(submissionId: number): Promise<Submis
   return rows
 }
 
-export function countWords(markdown: string): number {
-  return markdown
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[#>*_`~-]/g, " ")
-    .split(/\s+/)
-    .filter((token) => /[a-zA-Z0-9]/.test(token)).length
-}
-
 /** Loads the contributor behind a verified session and enforces status + version. */
 export async function contributorForSession(session: ContributorSession): Promise<ContributorRow | null> {
   const contributor = await getContributorById(session.cid)
@@ -553,3 +546,123 @@ export async function contributorForSession(session: ContributorSession): Promis
 
 /** The terms version currently in force, re-exported so callers need one import. */
 export const CURRENT_TERMS_VERSION = CONTRIBUTOR_TERMS_VERSION
+
+// ---------------------------------------------------------------------------
+// Cross-checks used by the originality report
+// ---------------------------------------------------------------------------
+
+export type SimilarityCandidateRow = {
+  kind: "post" | "submission"
+  id: number
+  title: string
+  body: string
+}
+
+/**
+ * The candidate set for the duplicate check: the most recent posts and the most
+ * recent submitted/approved submissions, capped so a submit stays fast.
+ */
+export async function loadSimilarityCandidates(excludeSubmissionId: number): Promise<SimilarityCandidateRow[]> {
+  const posts = (await sql`
+    SELECT id, title, content AS body
+      FROM posts
+     ORDER BY published_at DESC
+     LIMIT 400
+  `) as unknown as { id: number; title: string; body: string }[]
+  const submissions = (await sql`
+    SELECT id, title, content_md AS body
+      FROM contributor_submissions
+     WHERE id <> ${excludeSubmissionId}
+       AND status IN ('submitted', 'approved', 'changes_requested')
+     ORDER BY COALESCE(submitted_at, updated_at) DESC
+     LIMIT 400
+  `) as unknown as { id: number; title: string; body: string }[]
+
+  return [
+    ...posts.map((row) => ({ kind: "post" as const, id: row.id, title: row.title, body: row.body ?? "" })),
+    ...submissions.map((row) => ({ kind: "submission" as const, id: row.id, title: row.title, body: row.body ?? "" })),
+  ]
+}
+
+/** A live post that belongs to this contributor (for the "edit my post" flow). */
+export async function getContributorPost(
+  postId: number,
+  contributorId: number,
+): Promise<{
+  id: number
+  slug: string
+  title: string
+  excerpt: string
+  content: string
+  category: string
+  tags: string[] | null
+  cover_image: string | null
+  published_at: string
+} | null> {
+  const rows = (await sql`
+    SELECT id, slug, title, excerpt, content, category, tags, cover_image, published_at
+      FROM posts
+     WHERE id = ${postId} AND contributor_id = ${contributorId}
+     LIMIT 1
+  `) as unknown as {
+    id: number
+    slug: string
+    title: string
+    excerpt: string
+    content: string
+    category: string
+    tags: string[] | null
+    cover_image: string | null
+    published_at: string
+  }[]
+  return rows[0] ?? null
+}
+
+/** Live posts by a contributor, newest first (dashboard + author page). */
+export async function listContributorPosts(
+  contributorId: number,
+  options: { limit?: number; offset?: number } = {},
+): Promise<
+  { id: number; slug: string; title: string; excerpt: string; category: string; cover_image: string | null; published_at: string; read_time: number; views: number }[]
+> {
+  const limit = options.limit ?? 20
+  const offset = options.offset ?? 0
+  const rows = (await sql`
+    SELECT id, slug, title, excerpt, category, cover_image, published_at, read_time, views
+      FROM posts
+     WHERE contributor_id = ${contributorId}
+     ORDER BY published_at DESC
+     LIMIT ${limit} OFFSET ${offset}
+  `) as unknown as {
+    id: number
+    slug: string
+    title: string
+    excerpt: string
+    category: string
+    cover_image: string | null
+    published_at: string
+    read_time: number
+    views: number
+  }[]
+  return rows
+}
+
+export async function countContributorPosts(contributorId: number): Promise<number> {
+  const rows = (await sql`
+    SELECT COUNT(*)::int AS count FROM posts WHERE contributor_id = ${contributorId}
+  `) as unknown as { count: number }[]
+  return rows[0]?.count ?? 0
+}
+
+/** A pending edit proposal for a live post, if one exists. */
+export async function findPendingEdit(contributorId: number, postId: number): Promise<SubmissionRow | null> {
+  const rows = (await sql`
+    SELECT * FROM contributor_submissions
+     WHERE contributor_id = ${contributorId}
+       AND post_id = ${postId}
+       AND status IN ('draft', 'submitted', 'changes_requested')
+     ORDER BY updated_at DESC
+     LIMIT 1
+  `) as unknown as SubmissionRow[]
+  return rows[0] ?? null
+}
