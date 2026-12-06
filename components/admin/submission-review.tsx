@@ -8,9 +8,9 @@ import {
   rejectSubmissionAction,
   requestChangesAction,
   unpublishSubmissionAction,
-  REJECTION_REASONS,
   type AdminActionState,
 } from "@/app/actions/admin-contributors"
+import { REJECTION_REASONS } from "@/lib/contributors/constants"
 import type { SubmissionRow } from "@/lib/contributors/repo"
 import { cn } from "@/lib/utils"
 
