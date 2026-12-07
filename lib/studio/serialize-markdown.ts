@@ -216,6 +216,10 @@ function inlineFromTokens(tokens: ReturnType<typeof md.parse>): JsonNode[] {
   let linkHref: string | null = null
 
   const push = (node: JsonNode) => {
+    // ProseMirror rejects `{type:"text", text:""}` with a RangeError, and one
+    // empty text node is enough to make an entire article fail to load in the
+    // editor. Drop them here, at the only place they can be created.
+    if (node.type === "text" && (node as { text?: string }).text === "") return
     if (marks.length > 0) node.marks = [...marks]
     out.push(node)
   }
@@ -224,6 +228,8 @@ function inlineFromTokens(tokens: ReturnType<typeof md.parse>): JsonNode[] {
     switch (token.type) {
       case "text":
         push({ type: "text", text: token.content })
+        break
+      case "code_inline_end":
         break
       case "softbreak":
         push({ type: "text", text: " " })
@@ -358,8 +364,12 @@ function parseBlocks(cursor: Cursor, stop: string | null): JsonNode[] {
         let current: JsonNode[] | null = null
         while (cursor.i < tokens.length && tokens[cursor.i].type !== "table_close") {
           const inner = tokens[cursor.i]
-          if (inner.type === "tr_open") current = []
-          else if (inner.type === "tr_close") {
+          if (inner.type === "tr_open") {
+            current = []
+            // Advance, or a table row open would spin forever. A real post with
+            // a GFM table hung the admin editor until this was fixed.
+            cursor.i += 1
+          } else if (inner.type === "tr_close") {
             if (current) rows.push({ type: "tableRow", content: current })
             current = null
             cursor.i += 1

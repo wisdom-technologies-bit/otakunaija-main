@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { studioSchema } from "@/lib/studio/schema"
 import { validateStudioDoc, isAllowedImageSrc, isAllowedLinkHref, stripTrackingParams, LIMITS } from "@/lib/studio/validate"
 
 const doc = (content: unknown[]) => ({ type: "doc", content })
@@ -163,5 +164,43 @@ describe("studio document validation", () => {
 
   it("strips tracking parameters", () => {
     expect(stripTrackingParams("https://example.com/a?utm_source=x&fbclid=1&id=7")).toBe("https://example.com/a?id=7")
+  })
+})
+
+// Anything the shared schema can produce must validate, or the editor will
+// refuse to save its own documents. This is the generic guard for that class of
+// mismatch: the Table extension's default `align` attribute was rejected by an
+// earlier version of the allowlist.
+describe("documents the editor can produce", () => {
+  it("validates a document round-tripped through the schema", () => {
+    const doc = {
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Heading" }] },
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                { type: "tableHeader", content: [{ type: "paragraph", content: [{ type: "text", text: "A" }] }] },
+                { type: "tableHeader", content: [{ type: "paragraph", content: [{ type: "text", text: "B" }] }] },
+              ],
+            },
+            {
+              type: "tableRow",
+              content: [
+                { type: "tableCell", content: [{ type: "paragraph", content: [{ type: "text", text: "1" }] }] },
+                { type: "tableCell", content: [{ type: "paragraph", content: [{ type: "text", text: "2" }] }] },
+              ],
+            },
+          ],
+        },
+        { type: "callout", attrs: { kind: "tip" }, content: [{ type: "paragraph", content: [{ type: "text", text: "Tip" }] }] },
+      ],
+    }
+    const normalised = studioSchema.nodeFromJSON(doc).toJSON()
+    const result = validateStudioDoc(normalised)
+    expect(result.ok).toBe(true)
   })
 })

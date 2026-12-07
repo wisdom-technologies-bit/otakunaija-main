@@ -11,12 +11,41 @@
  * and fails loudly if a future change joins drafts into a public query.
  */
 
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
 const ROOT = join(import.meta.dirname, "..", "..")
-const read = (path: string) => readFileSync(join(ROOT, path), "utf8")
+const APP_INDEX = (() => {
+  const found: string[] = []
+  const walkDir = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry)
+      if (statSync(full).isDirectory()) walkDir(full)
+      else found.push(full)
+    }
+  }
+  try {
+    walkDir(join(ROOT, "app"))
+  } catch {
+    /* no app directory */
+  }
+  return found
+})()
+
+/**
+ * Route groups moved pages under app/(admin), app/(site) and app/(studio). A
+ * logical path like "app/blog/page.tsx" is resolved to the real file by its
+ * suffix, so this check keeps checking the same source after the move.
+ */
+function resolvePath(rel: string): string {
+  const direct = join(ROOT, rel)
+  if (existsSync(direct)) return direct
+  const suffix = rel.replace(/^app\//, "")
+  return APP_INDEX.find((file) => file.endsWith(`/${suffix}`)) ?? direct
+}
+
+const read = (path: string) => readFileSync(resolvePath(path), "utf8")
 
 const PUBLIC_SURFACES = [
   "lib/posts.ts",

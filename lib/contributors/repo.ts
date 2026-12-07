@@ -54,6 +54,8 @@ export type SubmissionRow = {
   slug: string | null
   excerpt: string | null
   content_md: string
+  /** Canonical studio JSON, null on submissions written before the studio. */
+  content_json?: unknown
   cover_image: string | null
   cover_credit: string | null
   category: string | null
@@ -410,6 +412,8 @@ export async function saveSubmissionDraft(
     contentMd: string
     sources: { url: string; label: string }[]
     wordCount: number
+    /** Canonical studio JSON. Null/undefined keeps a markdown-only draft. */
+    contentJson?: unknown
   },
 ): Promise<SubmissionRow | null> {
   const rows = (await sql`
@@ -421,6 +425,7 @@ export async function saveSubmissionDraft(
            cover_image = ${input.coverImage || null},
            cover_credit = ${input.coverCredit || null},
            content_md = ${input.contentMd},
+           content_json = ${input.contentJson === undefined || input.contentJson === null ? null : JSON.stringify(input.contentJson)}::jsonb,
            sources = ${JSON.stringify(input.sources)}::jsonb,
            word_count = ${input.wordCount},
            version = version + 1
@@ -451,6 +456,7 @@ export async function submitSubmission(
     sources: { url: string; label: string }[]
     wordCount: number
     similarity: SubmissionSimilarity
+    contentJson?: unknown
   },
 ): Promise<SubmissionRow | null> {
   const rows = (await sql`
@@ -464,6 +470,7 @@ export async function submitSubmission(
              cover_image = ${input.coverImage},
              cover_credit = ${input.coverCredit},
              content_md = ${input.contentMd},
+             content_json = ${input.contentJson === undefined || input.contentJson === null ? null : JSON.stringify(input.contentJson)}::jsonb,
              sources = ${JSON.stringify(input.sources)}::jsonb,
              word_count = ${input.wordCount},
              similarity = ${JSON.stringify(input.similarity)}::jsonb,

@@ -13,6 +13,8 @@
 import { gzipSync } from "node:zlib"
 
 const BASE = process.argv[2] ?? "http://127.0.0.1:3000"
+/** Optional session cookie, so protected routes can be measured too. */
+const COOKIE = process.env.MEASURE_COOKIE ?? ""
 const ROUTES = process.argv.slice(3)
 if (ROUTES.length === 0) {
   ROUTES.push(
@@ -39,7 +41,10 @@ async function gzipSize(url) {
 }
 
 for (const route of ROUTES) {
-  const response = await fetch(`${BASE}${route}`)
+  const response = await fetch(`${BASE}${route}`, {
+    headers: COOKIE ? { cookie: COOKIE } : {},
+    redirect: "manual",
+  })
   const html = await response.text()
   const urls = new Set()
   for (const match of html.matchAll(/<script[^>]+src="([^"]+\.js[^"]*)"/g)) urls.add(match[1])

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { docToMarkdown, markdownToDoc, isLosslessMarkdownRoundTrip } from "@/lib/studio/serialize-markdown"
 import { validateStudioDoc } from "@/lib/studio/validate"
+import { studioSchema } from "@/lib/studio/schema"
 
 const doc = (content: unknown[]) => ({ type: "doc", content })
 
@@ -171,5 +172,91 @@ describe("markdown serialisation", () => {
   it("validates the markdown it produced", () => {
     const parsed = markdownToDoc("## Hi\n\nBody text.\n\n- one\n")
     expect(validateStudioDoc(parsed).ok).toBe(true)
+  })
+})
+
+// A regression guard with a real cause: the first version of the block parser
+// never advanced the cursor on a table row, so any post containing a GFM table
+// spun forever. It hung the admin editor on a real published post.
+describe("markdown with a GFM table", () => {
+  const table = [
+    "Intro paragraph.",
+    "",
+    "| Region | Expected window | Notes |",
+    "| --- | --- | --- |",
+    "| Japan | 2027 | Unconfirmed |",
+    "| Global | TBA | No date |",
+    "",
+    "Closing paragraph.",
+  ].join("\n")
+
+  it("converts without hanging and keeps the rows", () => {
+    const started = Date.now()
+    const doc = markdownToDoc(table) as { content: { type: string; content?: unknown[] }[] }
+    expect(Date.now() - started).toBeLessThan(1000)
+
+    const node = doc.content.find((child) => child.type === "table")
+    expect(node).toBeDefined()
+    expect(node?.content).toHaveLength(3)
+
+    const headers = (node?.content?.[0] as { content: { type: string }[] }).content
+    expect(headers.map((cell) => cell.type)).toEqual(["tableHeader", "tableHeader", "tableHeader"])
+  })
+
+  it("round trips back to a pipe table", () => {
+    const markdown = docToMarkdown(markdownToDoc(table))
+    expect(markdown).toContain("| Region | Expected window | Notes |")
+    expect(markdown).toContain("| Japan | 2027 | Unconfirmed |")
+  })
+})
+
+// The guard that would have caught the worst bug in this file: a converted
+// document that ProseMirror refuses to load leaves the editor silently empty,
+// and the first save then replaces a real article with nothing.
+describe("converted documents load in the schema", () => {
+  const withTable = [
+    "## A heading",
+    "",
+    "A paragraph with **bold**, *italic*, `code` and a [link](https://example.com).",
+    "",
+    "| Region | Window | Notes |",
+    "| --- | --- | --- |",
+    "| Japan | 2027 | Unconfirmed |",
+    "|  |  |  |",
+    "",
+    "- first item",
+    "- second item",
+    "",
+    "> A quote",
+    "",
+    "```ts",
+    "const x = 1",
+    "```",
+    "",
+    "---",
+  ].join("\n")
+
+  it("produces a doc the editor can load", () => {
+    const doc = markdownToDoc(withTable)
+    expect(() => studioSchema.nodeFromJSON(doc)).not.toThrow()
+  })
+
+  it("never emits an empty text node", () => {
+    const doc = markdownToDoc(withTable) as { content: unknown[] }
+    const json = JSON.stringify(doc)
+    expect(json.includes('"text":""')).toBe(false)
+  })
+
+  it("keeps empty table cells without inventing text", () => {
+    const doc = markdownToDoc(withTable) as {
+      content: { type: string; content?: { content?: { type: string; content?: unknown[] }[] }[] }[]
+    }
+    const table = doc.content.find((node) => node.type === "table")
+    const lastRow = table?.content?.[2]
+    expect(lastRow?.content).toHaveLength(3)
+    for (const cell of lastRow?.content ?? []) {
+      expect(cell.type).toBe("tableCell")
+      expect(Array.isArray(cell.content)).toBe(true)
+    }
   })
 })

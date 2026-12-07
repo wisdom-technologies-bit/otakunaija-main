@@ -60,8 +60,11 @@ const ATTR_ALLOWLIST: Record<string, string[]> = {
   orderedList: ["start", "type"],
   table: [],
   tableRow: [],
-  tableCell: ["colspan", "rowspan", "colwidth"],
-  tableHeader: ["colspan", "rowspan", "colwidth"],
+  // `align` is emitted by the Table extension itself (default null). The
+  // renderer ignores it, but rejecting it would reject every document the
+  // editor can produce.
+  tableCell: ["colspan", "rowspan", "colwidth", "align"],
+  tableHeader: ["colspan", "rowspan", "colwidth", "align"],
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

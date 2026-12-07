@@ -1,9 +1,39 @@
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
 const root = process.cwd()
-const read = (path: string) => readFileSync(join(root, path), "utf8")
+const read = (path: string) => readFileSync(resolvePath(path), "utf8")
+const APP_INDEX = (() => {
+  const found: string[] = []
+  const walkDir = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry)
+      if (statSync(full).isDirectory()) walkDir(full)
+      else found.push(full)
+    }
+  }
+  try {
+    walkDir(join(root, "app"))
+  } catch {
+    /* no app directory */
+  }
+  return found
+})()
+
+/**
+ * Route groups moved pages under app/(admin), app/(site) and app/(studio), and
+ * some under a second group such as app/(studio)/contributor/(dashboard). These
+ * checks resolve a logical path like "app/contributor/page.tsx" to the real file
+ * by its suffix, so they keep checking the same source after the move.
+ */
+function resolvePath(rel: string): string {
+  const direct = join(root, rel)
+  if (existsSync(direct)) return direct
+  const suffix = rel.replace(/^app\//, "")
+  const match = APP_INDEX.find((file) => file.endsWith(`/${suffix}`))
+  return match ?? direct
+}
 
 /**
  * Source-level regressions for the "Upcoming" work. Geometry (do the chips
