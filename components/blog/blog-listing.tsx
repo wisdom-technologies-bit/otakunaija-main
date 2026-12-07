@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react"
 import { LayoutGrid, List, SearchX } from "lucide-react"
 import { InfinitePostList, type ListingView } from "@/components/infinite-post-list"
 import { PostCard } from "@/components/post-card"
-import type { Post } from "@/lib/posts"
+import type { Post } from "@/lib/post-meta"
 
 const STORAGE_KEY = "otakunaija:blog-view"
 

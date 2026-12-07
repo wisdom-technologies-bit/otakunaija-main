@@ -5,7 +5,7 @@ import Image from "next/image"
 
 export function SiteFooter() {
   return (
-    <footer className="border-t border-border bg-card/40 mt-16">
+    <footer data-testid="site-footer" className="border-t border-border bg-card/40 mt-16">
       <div className="mx-auto max-w-7xl px-4 md:px-6">
         <div className="py-8">
           <AdSlot slot="footer" label="Advertisement" />

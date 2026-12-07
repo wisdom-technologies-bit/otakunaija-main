@@ -10,22 +10,64 @@
  * can be pointed at another contributor's row.
  */
 
-import { readFileSync, readdirSync, statSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
 const ROOT = join(import.meta.dirname, "..", "..")
+const APP_ROOT = ROOT
 
 function read(path: string): string {
-  return readFileSync(join(ROOT, path), "utf8")
+  return readFileSync(resolvePath(path), "utf8")
+}
+
+type IndexEntry = { real: string; logical: string }
+
+/** Strip route-group segments: app/(studio)/contributor/(dashboard)/page.tsx -> app/contributor/page.tsx */
+function logicalPath(real: string): string {
+  return real
+    .split("/")
+    .filter((segment) => !/^\(.+\)$/.test(segment))
+    .join("/")
+}
+
+const APP_INDEX: IndexEntry[] = (() => {
+  const found: IndexEntry[] = []
+  const walkDir = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry)
+      if (statSync(full).isDirectory()) walkDir(full)
+      else found.push({ real: full, logical: logicalPath(full) })
+    }
+  }
+  try {
+    walkDir(join(ROOT, "app"))
+  } catch {
+    /* no app directory */
+  }
+  return found
+})()
+
+/**
+ * Route groups moved pages under app/(admin), app/(site) and app/(studio), and
+ * some under a second group such as app/(studio)/contributor/(dashboard). These
+ * checks resolve a logical path like "app/contributor/page.tsx" to the real file
+ * by its group-stripped path, so they keep checking the same source after the
+ * move.
+ */
+function resolvePath(rel: string): string {
+  const direct = join(ROOT, rel)
+  if (existsSync(direct)) return direct
+  const target = direct.split("\\").join("/")
+  return APP_INDEX.find((entry) => entry.logical === target)?.real ?? direct
 }
 
 function walk(dir: string, out: string[] = []): string[] {
-  for (const entry of readdirSync(join(ROOT, dir))) {
-    const rel = join(dir, entry)
-    const full = join(ROOT, rel)
-    if (statSync(full).isDirectory()) walk(rel, out)
-    else if (/\.(ts|tsx)$/.test(entry) && !entry.includes(".test.")) out.push(rel)
+  const target = join(ROOT, dir).split("\\").join("/")
+  for (const entry of APP_INDEX) {
+    if (!entry.logical.startsWith(`${target}/`)) continue
+    if (!/\.(ts|tsx)$/.test(entry.real) || entry.real.includes(".test.")) continue
+    out.push(entry.logical.slice(ROOT.length + 1))
   }
   return out
 }

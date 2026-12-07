@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { loadMorePosts } from "@/app/actions/load-more-posts"
-import { CATEGORIES, type Post } from "@/lib/posts"
+import { CATEGORIES, type Post } from "@/lib/post-meta"
 import { HomeSectionHeading } from "@/components/home/home-section-heading"
 import { PostCard } from "@/components/post-card"
 

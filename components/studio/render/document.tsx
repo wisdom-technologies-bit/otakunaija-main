@@ -1,0 +1,293 @@
+import type { ReactNode } from "react"
+import Image from "next/image"
+import Link from "next/link"
+import { isAllowedLinkHref } from "@/lib/studio/validate"
+import { SpoilerReveal } from "@/components/studio/render/spoiler-reveal"
+import { CitationMarker } from "@/components/studio/render/citation-marker"
+import { EmbedFacade } from "@/components/studio/render/embed-facade"
+import { CopyHeadingLink } from "@/components/studio/render/copy-heading-link"
+
+/**
+ * JSON -> React, on the server.
+ *
+ * No editor code, no ProseMirror, no client JS beyond three tiny islands
+ * (spoiler reveal, citation popover, embed facade) plus the heading copy link.
+ * Reader pages must not gain the editor bundle: this file only imports the
+ * schema constants, never the schema itself.
+ */
+
+type JsonNode = {
+  type?: string
+  attrs?: Record<string, unknown>
+  content?: JsonNode[]
+  marks?: { type?: string; attrs?: Record<string, unknown> }[]
+  text?: string
+}
+
+const CALLOUT_LABELS: Record<string, string> = {
+  info: "Info",
+  warning: "Warning",
+  tip: "Tip",
+}
+
+function slugify(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .slice(0, 80)
+}
+
+function textOf(node: JsonNode): string {
+  if (node.type === "text") return node.text ?? ""
+  return (node.content ?? []).map(textOf).join("")
+}
+
+function applyMarks(text: ReactNode, node: JsonNode, key: string): ReactNode {
+  let out = text
+  for (const mark of node.marks ?? []) {
+    if (mark.type === "bold") out = <strong key={`${key}-b`}>{out}</strong>
+    else if (mark.type === "italic") out = <em key={`${key}-i`}>{out}</em>
+    else if (mark.type === "strike") out = <s key={`${key}-s`}>{out}</s>
+    else if (mark.type === "code") out = <code key={`${key}-c`}>{out}</code>
+    else if (mark.type === "link") {
+      const href = typeof mark.attrs?.href === "string" ? mark.attrs.href : ""
+      if (!isAllowedLinkHref(href)) continue
+      const external = /^https?:/i.test(href)
+      out = (
+        <a
+          key={`${key}-a`}
+          href={href}
+          {...(external ? { rel: "nofollow ugc noopener", target: "_blank" } : {})}
+        >
+          {out}
+        </a>
+      )
+    }
+  }
+  return out
+}
+
+function renderInline(nodes: JsonNode[] | undefined, keyPrefix: string): ReactNode[] {
+  return (nodes ?? []).map((node, index) => {
+    const key = `${keyPrefix}-${index}`
+    if (node.type === "text") return <span key={key}>{applyMarks(node.text ?? "", node, key)}</span>
+    if (node.type === "hardBreak") return <br key={key} />
+    if (node.type === "citation") {
+      return <CitationMarker key={key} index={Number(node.attrs?.index ?? 1)} />
+    }
+    if (node.type === "image") {
+      return <InlineImage key={key} node={node} />
+    }
+    return <span key={key}>{renderInline(node.content, key)}</span>
+  })
+}
+
+function cloudinarySrcSet(src: string): string | null {
+  if (!src.includes("res.cloudinary.com") || !src.includes("/upload/")) return null
+  const widths = [320, 640, 960, 1280]
+  return widths
+    .map((width) => {
+      const transformed = src.replace("/upload/", `/upload/f_auto,q_auto,w_${width}/`)
+      return `${transformed} ${width}w`
+    })
+    .join(", ")
+}
+
+function InlineImage({ node }: { node: JsonNode }) {
+  const src = typeof node.attrs?.src === "string" ? node.attrs.src : ""
+  const alt = typeof node.attrs?.alt === "string" ? node.attrs.alt : ""
+  const credit = typeof node.attrs?.credit === "string" ? node.attrs.credit : ""
+  const caption = typeof node.attrs?.caption === "string" ? node.attrs.caption : ""
+  const width = Number(node.attrs?.width ?? 0) || 1200
+  const height = Number(node.attrs?.height ?? 0) || 800
+  const blur = typeof node.attrs?.blurDataUrl === "string" ? node.attrs.blurDataUrl : null
+  const color = typeof node.attrs?.dominantColor === "string" ? node.attrs.dominantColor : undefined
+  const srcSet = cloudinarySrcSet(src)
+
+  if (!src) return null
+
+  return (
+    <figure className="my-8">
+      <span
+        className="block overflow-hidden rounded-xl border border-border"
+        style={{ backgroundColor: color, aspectRatio: `${width} / ${height}` }}
+      >
+        {/* Explicit dimensions: zero layout shift. */}
+        <Image
+          src={src}
+          alt={alt}
+          width={width}
+          height={height}
+          sizes="(min-width: 1024px) 800px, 100vw"
+          loading="lazy"
+          placeholder={blur ? "blur" : "empty"}
+          blurDataURL={blur ?? undefined}
+          {...(srcSet ? { srcSet } : {})}
+          className="h-auto w-full object-cover"
+        />
+      </span>
+      {caption || credit ? (
+        <figcaption className="mt-2 text-xs text-muted-foreground">
+          {caption}
+          {caption && credit ? " — " : null}
+          {credit ? <span className="italic">Credit: {credit}</span> : null}
+        </figcaption>
+      ) : null}
+    </figure>
+  )
+}
+
+function renderBlock(node: JsonNode, key: string): ReactNode {
+  switch (node.type) {
+    case "paragraph":
+      return <p key={key}>{renderInline(node.content, key)}</p>
+
+    case "heading": {
+      const level = Number(node.attrs?.level ?? 2) === 3 ? 3 : 2
+      const text = textOf(node)
+      const id = slugify(text)
+      const Tag = level === 3 ? "h3" : "h2"
+      return (
+        <Tag key={key} id={id} className="group scroll-mt-24">
+          {renderInline(node.content, key)}
+          <CopyHeadingLink id={id} />
+        </Tag>
+      )
+    }
+
+    case "bulletList":
+      return <ul key={key}>{(node.content ?? []).map((child, i) => renderBlock(child, `${key}-${i}`))}</ul>
+
+    case "orderedList":
+      return <ol key={key}>{(node.content ?? []).map((child, i) => renderBlock(child, `${key}-${i}`))}</ol>
+
+    case "listItem":
+      return <li key={key}>{(node.content ?? []).map((child, i) => renderBlock(child, `${key}-${i}`))}</li>
+
+    case "blockquote":
+      return <blockquote key={key}>{(node.content ?? []).map((child, i) => renderBlock(child, `${key}-${i}`))}</blockquote>
+
+    case "codeBlock":
+      return (
+        <pre key={key} className="overflow-x-auto">
+          <code>{textOf(node)}</code>
+        </pre>
+      )
+
+    case "horizontalRule":
+      return <hr key={key} />
+
+    case "image":
+      return <InlineImage key={key} node={node} />
+
+    case "table":
+      return (
+        <div key={key} className="my-6 overflow-x-auto rounded-xl border border-border" role="region" aria-label="Table" tabIndex={0}>
+          <table className="w-full border-collapse text-sm">
+            <tbody>{(node.content ?? []).map((row, i) => renderBlock(row, `${key}-r${i}`))}</tbody>
+          </table>
+        </div>
+      )
+
+    case "tableRow":
+      return <tr key={key}>{(node.content ?? []).map((cell, i) => renderBlock(cell, `${key}-c${i}`))}</tr>
+
+    case "tableHeader":
+      return (
+        <th key={key} className="border-b border-border px-3 py-2 text-left font-semibold">
+          {(node.content ?? []).map((child, i) => renderBlock(child, `${key}-${i}`))}
+        </th>
+      )
+
+    case "tableCell":
+      return (
+        <td key={key} className="border-b border-border/60 px-3 py-2 align-top">
+          {(node.content ?? []).map((child, i) => renderBlock(child, `${key}-${i}`))}
+        </td>
+      )
+
+    case "callout": {
+      const kind = String(node.attrs?.kind ?? "info")
+      return (
+        <aside key={key} data-callout={kind} className={`my-6 rounded-xl border px-4 py-3 callout-${kind}`}>
+          <p className="mb-1 text-xs font-semibold uppercase tracking-wide">{CALLOUT_LABELS[kind] ?? "Note"}</p>
+          {(node.content ?? []).map((child, i) => renderBlock(child, `${key}-${i}`))}
+        </aside>
+      )
+    }
+
+    case "spoilerBlock":
+      return (
+        <SpoilerReveal key={key} label={String(node.attrs?.label ?? "Spoiler")}>
+          {(node.content ?? []).map((child, i) => renderBlock(child, `${key}-${i}`))}
+        </SpoilerReveal>
+      )
+
+    case "embed":
+      return (
+        <EmbedFacade
+          key={key}
+          provider={String(node.attrs?.provider ?? "youtube")}
+          id={String(node.attrs?.id ?? "")}
+        />
+      )
+
+    case "citationsList": {
+      const items = Array.isArray(node.attrs?.items)
+        ? (node.attrs?.items as { label: string; url: string }[])
+        : []
+      if (items.length === 0) return null
+      return (
+        <section key={key} aria-label="Sources" className="mt-10 border-t border-border pt-4">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Sources</h2>
+          <ol className="mt-3 space-y-2 text-sm">
+            {items.map((item, index) => (
+              <li key={`${key}-${index}`} id={`citation-${index + 1}`}>
+                <span className="mr-2 text-muted-foreground">{index + 1}.</span>
+                {item.label}{" "}
+                {item.url.startsWith("https://") ? (
+                  <a
+                    href={item.url}
+                    rel="nofollow ugc noopener"
+                    target="_blank"
+                    className="break-all text-primary underline underline-offset-2"
+                  >
+                    {item.url.replace(/^https:\/\//, "")}
+                  </a>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )
+    }
+
+    default:
+      return null
+  }
+}
+
+export type StudioDocument = { type?: string; content?: JsonNode[] }
+
+/** Renders a studio document. Never throws on an unexpected node: it skips it. */
+export function StudioRenderer({ doc }: { doc: StudioDocument }) {
+  const content = doc?.content ?? []
+  return <>{content.map((node, index) => renderBlock(node, `n${index}`))}</>
+}
+
+/** h2/h3 headings, in order, for the table of contents. */
+export function extractHeadings(doc: StudioDocument): { id: string; text: string; level: number }[] {
+  const out: { id: string; text: string; level: number }[] = []
+  for (const node of doc?.content ?? []) {
+    if (node.type !== "heading") continue
+    const text = textOf(node).trim()
+    if (!text) continue
+    out.push({ id: slugify(text), text, level: Number(node.attrs?.level ?? 2) })
+  }
+  return out
+}
+
+export { Link }

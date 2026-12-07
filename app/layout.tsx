@@ -1,16 +1,21 @@
 import type { Metadata, Viewport } from "next"
 import { Inter, Outfit } from "next/font/google"
 import Script from "next/script"
-import { Analytics } from "@vercel/analytics/next"
-import { SpeedInsights } from "@vercel/speed-insights/next"
 import { Toaster } from "@/components/ui/sonner"
 import { ThemeProvider } from "@/components/theme-provider"
 import { HideV0Badge } from "@/components/HideV0Badge"
-import { OneSignalInit } from "@/components/push/onesignal-init"
-import { ScrollToTop } from "@/components/ScrollToTop"
-import { AnnouncementHost } from "@/components/announcements/announcement-host"
 import "./globals.css"
 import "./listings.css"
+
+/**
+ * Root layout: document, fonts, metadata, theme and the toast host.
+ *
+ * Public marketing chrome (header, footer, announcements, ads, push prompts,
+ * newsletter prompts, analytics) is NOT mounted here any more. It lives in
+ * app/(site)/layout.tsx for public pages and app/(admin)/layout.tsx for the
+ * admin area, so the signed-in contributor studio (app/(studio)) renders as an
+ * app with none of it. Route groups do not change any URL.
+ */
 
 const inter = Inter({
   subsets: ["latin"],
@@ -25,7 +30,6 @@ const outfit = Outfit({
 })
 
 const SITE_URL = "https://otakunaija.name.ng"
-const ADSENSE_CLIENT = process.env.NEXT_PUBLIC_ADSENSE_CLIENT
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -139,12 +143,6 @@ export default function RootLayout({
     `}
         </Script>
 
-        {/* Monetag */}
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `(function(s){s.dataset.zone='11348618',s.src='https://al5sm.com/tag.min.js'})([document.documentElement, document.body].filter(Boolean).pop().appendChild(document.createElement('script')))`
-          }}
-        />
         {/* Structured Data for SEO & AI Visibility (Supports Articles & Episodes) */}
         <script
           type="application/ld+json"
@@ -189,15 +187,10 @@ export default function RootLayout({
       </head>
       <body className="font-sans antialiased min-h-dvh bg-background text-foreground">
         <ThemeProvider attribute="class" defaultTheme="dark" forcedTheme="dark" enableSystem={false} disableTransitionOnChange>
-  <HideV0Badge />
-  <ScrollToTop />
-  {children}
-  <AnnouncementHost />
-  <Toaster richColors position="top-center" />
-</ThemeProvider>
-        {process.env.NODE_ENV === "production" && <Analytics />}
-        <Script src="https://scripts.simpleanalyticscdn.com/latest.js" />
-        <OneSignalInit />
+          <HideV0Badge />
+          {children}
+          <Toaster richColors position="top-center" />
+        </ThemeProvider>
       </body>
     </html>
   )

@@ -54,6 +54,8 @@ export type SubmissionRow = {
   slug: string | null
   excerpt: string | null
   content_md: string
+  /** Canonical studio JSON, null on submissions written before the studio. */
+  content_json?: unknown
   cover_image: string | null
   cover_credit: string | null
   category: string | null
@@ -410,6 +412,8 @@ export async function saveSubmissionDraft(
     contentMd: string
     sources: { url: string; label: string }[]
     wordCount: number
+    /** Canonical studio JSON. Null/undefined keeps a markdown-only draft. */
+    contentJson?: unknown
   },
 ): Promise<SubmissionRow | null> {
   const rows = (await sql`
@@ -421,6 +425,7 @@ export async function saveSubmissionDraft(
            cover_image = ${input.coverImage || null},
            cover_credit = ${input.coverCredit || null},
            content_md = ${input.contentMd},
+           content_json = ${input.contentJson === undefined || input.contentJson === null ? null : JSON.stringify(input.contentJson)}::jsonb,
            sources = ${JSON.stringify(input.sources)}::jsonb,
            word_count = ${input.wordCount},
            version = version + 1
@@ -451,6 +456,7 @@ export async function submitSubmission(
     sources: { url: string; label: string }[]
     wordCount: number
     similarity: SubmissionSimilarity
+    contentJson?: unknown
   },
 ): Promise<SubmissionRow | null> {
   const rows = (await sql`
@@ -464,6 +470,7 @@ export async function submitSubmission(
              cover_image = ${input.coverImage},
              cover_credit = ${input.coverCredit},
              content_md = ${input.contentMd},
+             content_json = ${input.contentJson === undefined || input.contentJson === null ? null : JSON.stringify(input.contentJson)}::jsonb,
              sources = ${JSON.stringify(input.sources)}::jsonb,
              word_count = ${input.wordCount},
              similarity = ${JSON.stringify(input.similarity)}::jsonb,
@@ -668,6 +675,52 @@ export async function findPendingEdit(contributorId: number, postId: number): Pr
        AND status IN ('draft', 'submitted', 'changes_requested')
      ORDER BY updated_at DESC
      LIMIT 1
+  `) as unknown as SubmissionRow[]
+  return rows[0] ?? null
+}
+
+/**
+ * Deletes a draft. Only a draft or a withdrawn row can be deleted, and only by
+ * its owner: a submitted or published article has to go through the review
+ * flow, never a quiet delete.
+ */
+export async function deleteDraft(id: number, contributorId: number): Promise<boolean> {
+  const rows = (await sql`
+    DELETE FROM contributor_submissions
+     WHERE id = ${id}
+       AND contributor_id = ${contributorId}
+       AND status IN ('draft', 'withdrawn')
+    RETURNING id
+  `) as { id: number }[]
+  return rows.length > 0
+}
+
+/**
+ * Duplicates a submission as a fresh draft. The copy keeps the content and the
+ * metadata but starts at version 1 with no post link, so it can never touch the
+ * published article.
+ */
+export async function duplicateSubmission(id: number, contributorId: number): Promise<SubmissionRow | null> {
+  const rows = (await sql`
+    INSERT INTO contributor_submissions
+      (contributor_id, title, excerpt, content_md, cover_image, cover_credit,
+       category, tags, sources, status, word_count)
+    SELECT contributor_id,
+           left(title, 180) || ' (copy)',
+           excerpt,
+           content_md,
+           cover_image,
+           cover_credit,
+           category,
+           tags,
+           sources,
+           'draft',
+           word_count
+      FROM contributor_submissions
+     WHERE id = ${id}
+       AND contributor_id = ${contributorId}
+       AND status IN ('draft', 'submitted', 'changes_requested', 'approved', 'rejected', 'withdrawn')
+    RETURNING *
   `) as unknown as SubmissionRow[]
   return rows[0] ?? null
 }

@@ -4,7 +4,7 @@ import Image from "next/image"
 import Link from "next/link"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ArrowLeft, ArrowRight } from "lucide-react"
-import { getCoverImage, type Post } from "@/lib/posts"
+import { getCoverImage, type Post } from "@/lib/post-meta"
 import { RelativeTime } from "@/components/home/relative-time"
 
 type HomeHeroProps = { posts: Post[] }

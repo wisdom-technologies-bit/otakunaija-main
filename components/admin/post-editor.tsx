@@ -4,7 +4,7 @@ import Link from "next/link"
 import { useActionState, useEffect } from "react"
 import { ExternalLink, Save, AlertCircle, CheckCircle2 } from "lucide-react"
 import { toast } from "sonner"
-import { CATEGORIES, type Post } from "@/lib/posts"
+import { CATEGORIES, type Post } from "@/lib/post-meta"
 import { ImageUploader } from "@/components/admin/image-uploader"
 import { createPostAction, updatePostAction } from "@/app/actions/admin"
 

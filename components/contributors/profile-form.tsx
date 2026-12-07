@@ -217,7 +217,7 @@ export function ProfileForm({
           <legend className="text-sm font-medium">Links (up to 4, https only)</legend>
           <div className="mt-2 space-y-2">
             {[0, 1, 2, 3].map((index) => (
-              <div key={index} className="flex gap-2">
+              <div key={index} className="flex min-w-0 gap-2">
                 <input
                   name={`link_url_${index}`}
                   defaultValue={links[index]?.url ?? ""}
@@ -228,7 +228,7 @@ export function ProfileForm({
                   name={`link_label_${index}`}
                   defaultValue={links[index]?.label ?? ""}
                   placeholder="Label"
-                  className="w-32 rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                  className="w-24 shrink-0 rounded-lg border border-border bg-background px-3 py-2 text-sm sm:w-32 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
                 />
               </div>
             ))}

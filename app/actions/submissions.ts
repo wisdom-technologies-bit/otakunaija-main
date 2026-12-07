@@ -23,6 +23,8 @@ import {
   saveSubmissionDraft,
   submitSubmission,
   withdrawSubmission,
+  deleteDraft,
+  duplicateSubmission,
   findPendingEdit,
   type SubmissionSimilarity,
 } from "@/lib/contributors/repo"
@@ -70,7 +72,7 @@ export async function createDraftAction(): Promise<void> {
     redirect(`/contributor?limit=${verdict.reason}`)
   }
   const submission = await createSubmission(contributor.id)
-  redirect(`/contributor/submissions/${submission.id}`)
+  redirect(`/contributor/articles/${submission.id}/edit`)
 }
 
 export async function saveDraftAction(id: number, payload: unknown): Promise<DraftState> {
@@ -210,7 +212,7 @@ export async function submitForReviewAction(id: number, payload: unknown): Promi
   }).catch(() => {})
 
   revalidatePath("/contributor")
-  revalidatePath(`/contributor/submissions/${id}`)
+  revalidatePath("/contributor/articles")
   revalidatePath("/admin/submissions")
 
   return { ok: true, message: "Submitted for review", wordCount: submitted.word_count, similarity }
@@ -223,7 +225,7 @@ export async function withdrawSubmissionAction(formData: FormData): Promise<void
     await withdrawSubmission(id, contributor.id)
   }
   revalidatePath("/contributor")
-  revalidatePath(`/contributor/submissions/${id}`)
+  revalidatePath("/contributor/articles")
   revalidatePath("/admin/submissions")
   redirect("/contributor?withdrawn=1")
 }
@@ -237,7 +239,7 @@ export async function startEditAction(formData: FormData): Promise<void> {
   if (!post) redirect("/contributor")
 
   const pending = await findPendingEdit(contributor.id, post.id)
-  if (pending) redirect(`/contributor/submissions/${pending.id}`)
+  if (pending) redirect(`/contributor/articles/${pending.id}/edit`)
 
   const submission = await createEditSubmission(contributor.id, {
     id: post.id,
@@ -248,5 +250,30 @@ export async function startEditAction(formData: FormData): Promise<void> {
     tags: post.tags,
     cover_image: post.cover_image,
   })
-  redirect(`/contributor/submissions/${submission.id}`)
+  redirect(`/contributor/articles/${submission.id}/edit`)
+}
+
+/** Delete a draft (owner only, draft or withdrawn only). */
+export async function deleteDraftAction(formData: FormData): Promise<void> {
+  const contributor = await requireContributorForAction()
+  const id = Number(formData.get("id"))
+  if (!Number.isInteger(id) || id <= 0) return
+  await deleteDraft(id, contributor.id)
+  revalidatePath("/contributor/articles")
+  revalidatePath("/contributor")
+}
+
+/** Duplicate any of your own submissions as a new draft. */
+export async function duplicateDraftAction(formData: FormData): Promise<void> {
+  const contributor = await requireContributorForAction()
+  const id = Number(formData.get("id"))
+  if (!Number.isInteger(id) || id <= 0) return
+
+  const counts = await getSubmissionCounts(contributor.id)
+  const verdict = checkSubmissionLimits((contributor.trust_level as TrustLevel) ?? 0, counts)
+  if (!verdict.allowed) return
+
+  const copy = await duplicateSubmission(id, contributor.id)
+  revalidatePath("/contributor/articles")
+  if (copy) redirect(`/contributor/articles/${copy.id}/edit`)
 }

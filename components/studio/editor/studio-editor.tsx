@@ -1,0 +1,732 @@
+"use client"
+
+/**
+ * The one writing studio, used by contributors and by admins.
+ *
+ * Rules it follows:
+ *  - the document is canonical ProseMirror JSON; markdown is derived on the
+ *    server by lib/studio/serialize-markdown.ts
+ *  - autosave writes to the server (debounced), never to localStorage only, so
+ *    a phone that dies mid-sentence still has the words
+ *  - a local recovery snapshot is kept for the same tab, and offered back after
+ *    a crash instead of being applied silently
+ *  - the checks panel runs the SAME rules the server runs at submit; the server
+ *    result is the one that counts
+ *  - mobile first: 360x740 with the keyboard open is the target, the toolbar
+ *    scrolls horizontally, the panes are tabs, nothing is hover-only
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { EditorContent, useEditor } from "@tiptap/react"
+import type { Editor } from "@tiptap/core"
+import {
+  Bold,
+  ChevronDown,
+  Image as ImageIcon,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  Minus,
+  Quote,
+  Redo2,
+  Strikethrough,
+  Table as TableIcon,
+  Undo2,
+  AlertTriangle,
+  Lightbulb,
+  Info,
+  Sparkles,
+  Eye,
+  ListChecks,
+  PenLine,
+  History,
+} from "lucide-react"
+import { studioExtensions, emptyDoc, CALLOUT_KINDS, type StudioDoc } from "@/lib/studio/schema"
+import { docToMarkdown } from "@/lib/studio/serialize-markdown"
+import { runChecks, type CheckMeta, type CheckReport } from "@/lib/studio/checks"
+import { StudioRenderer } from "@/components/studio/render/document"
+
+type SaveState = "idle" | "saving" | "saved" | "error"
+
+export type StudioEditorProps = {
+  /** draft id (contributor submission) or post id (admin). */
+  id: number
+  role: "contributor" | "admin"
+  initialDoc: StudioDoc | null
+  initialMeta: {
+    title: string
+    excerpt: string
+    category: string
+    tags: string[]
+    coverImage: string
+    coverAlt: string
+    coverCredit: string
+    sources: { url: string; label: string }[]
+  }
+  readOnly?: boolean
+  categories: string[]
+  /** Server actions, passed in so the same component serves both roles. */
+  onSave: (payload: StudioEditorPayload) => Promise<{ ok: boolean; message: string; savedAt?: number; wordCount?: number }>
+  onSubmit?: (
+    payload: StudioEditorPayload,
+  ) => Promise<{ ok: boolean; message: string; failures?: string[]; wordCount?: number }>
+  /** Version history: list, and restore one version into the draft. */
+  onListRevisions?: (docJson: string) => Promise<{ ok: boolean; revisions: StudioRevisionSummary[]; message?: string }>
+  onRestoreRevision?: (revisionId: string) => Promise<{ ok: boolean; message: string; docJson?: string }>
+  /** Classic editor escape hatch, kept for one release. */
+  classicHref: string
+  submitLabel?: string
+}
+
+export type StudioRevisionSummary = {
+  id: string
+  version: number
+  reason: string
+  wordCount: number | null
+  createdAt: string
+  title: string | null
+  added: number
+  removed: number
+  unchanged: boolean
+}
+
+export type StudioEditorPayload = {
+  /**
+   * The document as a JSON string, not an object.
+   *
+   * Server actions serialise objects through the React Flight protocol, which
+   * can hand the server a reference instead of the value (`attrs` arrived as
+   * "$T..." in testing). A string crosses that boundary intact, and the server
+   * parses and validates it itself.
+   */
+  docJson: string
+  title: string
+  excerpt: string
+  category: string
+  tags: string[]
+  coverImage: string
+  coverAlt: string
+  coverCredit: string
+  sources: { url: string; label: string }[]
+  contentMd: string
+}
+
+const AUTOSAVE_MS = 2000
+const LOCAL_KEY = "studio:recovery"
+
+export function StudioEditor(props: StudioEditorProps) {
+  const { id, role, initialDoc, initialMeta, readOnly, categories, onSave, onSubmit, classicHref } = props
+
+  const [meta, setMeta] = useState(initialMeta)
+  const [saveState, setSaveState] = useState<SaveState>("idle")
+  const [message, setMessage] = useState<string>("")
+  const [pane, setPane] = useState<"write" | "preview" | "checks" | "history">("write")
+  const [revisions, setRevisions] = useState<StudioRevisionSummary[] | null>(null)
+  const [report, setReport] = useState<CheckReport | null>(null)
+  const [doc, setDoc] = useState<StudioDoc>(initialDoc ?? emptyDoc())
+  const [recovered, setRecovered] = useState<StudioDoc | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const dirty = useRef(false)
+  const timer = useRef<number | null>(null)
+
+  const editor = useEditor({
+    extensions: studioExtensions,
+    content: (initialDoc ?? emptyDoc()) as never,
+    editable: !readOnly,
+    immediatelyRender: false,
+    editorProps: {
+      attributes: {
+        class:
+          "studio-prose prose-anime prose prose-invert max-w-none prose-sm md:prose-base focus:outline-none min-h-[50vh]",
+        "aria-label": "Article body",
+      },
+    },
+    onUpdate: ({ editor: instance }) => {
+      dirty.current = true
+      const json = instance.getJSON() as StudioDoc
+      setDoc(json)
+      scheduleSave(json)
+    },
+  })
+
+  const payload = useCallback(
+    (current: StudioDoc): StudioEditorPayload => ({
+      docJson: JSON.stringify(current),
+      title: meta.title,
+      excerpt: meta.excerpt,
+      category: meta.category,
+      tags: meta.tags,
+      coverImage: meta.coverImage,
+      coverAlt: meta.coverAlt,
+      coverCredit: meta.coverCredit,
+      sources: meta.sources,
+      contentMd: docToMarkdown(current),
+    }),
+    [meta],
+  )
+
+  const save = useCallback(
+    async (current: StudioDoc) => {
+      if (readOnly) return
+      setSaveState("saving")
+      try {
+        const result = await onSave(payload(current))
+        if (result.ok) {
+          setSaveState("saved")
+          setMessage(result.savedAt ? `Saved ${new Date(result.savedAt).toLocaleTimeString()}` : "Saved")
+          dirty.current = false
+          try {
+            window.localStorage.removeItem(`${LOCAL_KEY}:${role}:${id}`)
+          } catch {
+            /* private mode: nothing to clear */
+          }
+        } else {
+          setSaveState("error")
+          setMessage(result.message)
+        }
+      } catch {
+        setSaveState("error")
+        setMessage("Could not reach the server. Your words are kept on this device.")
+        try {
+          window.localStorage.setItem(
+            `${LOCAL_KEY}:${role}:${id}`,
+            JSON.stringify({ doc: current, at: Date.now() }),
+          )
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [id, onSave, payload, readOnly, role],
+  )
+
+  const scheduleSave = useCallback(
+    (current: StudioDoc) => {
+      if (timer.current) window.clearTimeout(timer.current)
+      timer.current = window.setTimeout(() => void save(current), AUTOSAVE_MS)
+    },
+    [save],
+  )
+
+  // Checks run on every pause in typing, not on every keystroke.
+  useEffect(() => {
+    const checkMeta: CheckMeta = {
+      title: meta.title,
+      excerpt: meta.excerpt,
+      category: meta.category,
+      tags: meta.tags,
+      coverImage: meta.coverImage,
+      coverAlt: meta.coverAlt,
+      coverCredit: meta.coverCredit,
+      sources: meta.sources,
+      role,
+    }
+    const handle = window.setTimeout(() => setReport(runChecks(doc as never, checkMeta)), 400)
+    return () => window.clearTimeout(handle)
+  }, [doc, meta, role])
+
+  // Offer a crashed session's words back instead of applying them silently.
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(`${LOCAL_KEY}:${role}:${id}`)
+      if (!raw) return
+      const parsed = JSON.parse(raw) as { doc?: StudioDoc; at?: number }
+      if (parsed?.doc) setRecovered(parsed.doc)
+    } catch {
+      /* ignore */
+    }
+  }, [id, role])
+
+  // Save on the way out, and warn before leaving with unsaved work.
+  useEffect(() => {
+    const flush = () => {
+      if (dirty.current && editor) void save(editor.getJSON() as StudioDoc)
+    }
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (!dirty.current) return
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("pagehide", flush)
+    window.addEventListener("beforeunload", beforeUnload)
+    return () => {
+      window.removeEventListener("pagehide", flush)
+      window.removeEventListener("beforeunload", beforeUnload)
+    }
+  }, [editor, save])
+
+  const wordCount = useMemo(() => {
+    const text = JSON.stringify(doc).replace(/"(type|attrs|text|marks|content|level|kind|label|provider|id|src|alt|credit|caption|items|url|index)":/g, " ")
+    return text.replace(/[^\p{L}\p{N}\s'-]/gu, " ").split(/\s+/).filter((word) => word.length > 1).length
+  }, [doc])
+
+  const submit = async () => {
+    if (!onSubmit || !editor) return
+    setSubmitting(true)
+    setMessage("")
+    try {
+      const result = await onSubmit(payload(editor.getJSON() as StudioDoc))
+      setMessage(result.ok ? result.message : [result.message, ...(result.failures ?? [])].join(" · "))
+      if (result.ok) dirty.current = false
+      else setPane("checks")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const blocking = report?.blocking.length ?? 0
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-background">
+      {/* top bar */}
+      <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur">
+        <div className="flex items-center gap-2 px-3 py-2">
+          <a href={role === "admin" ? "/admin/posts" : "/contributor"} className="studio-tap text-sm text-muted-foreground">
+            ← Back
+          </a>
+          <span className="ml-auto text-xs text-muted-foreground" aria-live="polite">
+            {saveState === "saving"
+              ? "Saving…"
+              : saveState === "error"
+                ? message || "Not saved"
+                : message || (saveState === "saved" ? "Saved" : "")}
+          </span>
+          <a href={classicHref} className="studio-tap rounded border border-border px-2 py-1 text-xs">
+            Classic editor
+          </a>
+          {onSubmit ? (
+            <button
+              type="button"
+              onClick={submit}
+              disabled={submitting || readOnly || (role === "contributor" && blocking > 0)}
+              className="studio-tap rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground disabled:opacity-50"
+            >
+              {submitting ? "Sending…" : (props.submitLabel ?? "Submit for review")}
+            </button>
+          ) : null}
+        </div>
+
+        <div className="flex gap-1 overflow-x-auto px-2 pb-1" role="tablist" aria-label="Editor panes">
+          {(
+            [
+              ["write", "Write", PenLine],
+              ["preview", "Preview", Eye],
+              ["checks", blocking > 0 ? `Checks (${blocking})` : "Checks", ListChecks],
+              ["history", "History", History],
+            ] as const
+          ).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={pane === key}
+              onClick={() => setPane(key)}
+              className={`studio-tap inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium ${
+                pane === key ? "bg-muted text-foreground" : "text-muted-foreground"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" aria-hidden="true" /> {label}
+            </button>
+          ))}
+          <span className="ml-auto shrink-0 self-center pr-2 text-[11px] text-muted-foreground">{wordCount} words</span>
+        </div>
+      </header>
+
+      {recovered ? (
+        <div className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-orange-500/40 bg-orange-500/10 px-3 py-2 text-xs">
+          <span>Found unsaved words from a previous session on this device.</span>
+          <button
+            type="button"
+            className="studio-tap rounded bg-orange-500 px-2 py-1 font-semibold text-white"
+            onClick={() => {
+              editor?.commands.setContent(recovered as never)
+              setRecovered(null)
+            }}
+          >
+            Restore
+          </button>
+          <button
+            type="button"
+            className="studio-tap rounded border border-border px-2 py-1"
+            onClick={() => {
+              try {
+                window.localStorage.removeItem(`${LOCAL_KEY}:${role}:${id}`)
+              } catch {
+                /* ignore */
+              }
+              setRecovered(null)
+            }}
+          >
+            Discard
+          </button>
+        </div>
+      ) : null}
+
+      <div className="flex-1 px-3 pb-24 pt-3">
+        {pane === "write" ? (
+          <>
+            <MetaFields meta={meta} setMeta={setMeta} categories={categories} readOnly={readOnly} />
+            <Toolbar editor={editor} />
+            <EditorContent editor={editor} />
+          </>
+        ) : null}
+
+        {pane === "preview" ? (
+          <article className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
+            <h1 className="text-2xl font-bold">{meta.title || "Untitled"}</h1>
+            <StudioRenderer doc={doc as never} />
+          </article>
+        ) : null}
+
+        {pane === "checks" ? <ChecksPanel report={report} role={role} onLocate={(locate) => locateNode(editor, locate)} /> : null}
+
+        {pane === "history" ? (
+          <HistoryPanel
+            revisions={revisions}
+            onOpen={async () => {
+              if (!props.onListRevisions) {
+                setRevisions([])
+                return
+              }
+              try {
+                const result = await props.onListRevisions(JSON.stringify(editor?.getJSON() ?? doc))
+                setRevisions(result.revisions)
+                if (!result.ok && result.message) setMessage(result.message)
+              } catch {
+                // A failed history read must not look like an empty history.
+                setRevisions([])
+                setMessage("The version history could not be loaded.")
+              }
+            }}
+            onRestore={
+              props.onRestoreRevision
+                ? async (revisionId) => {
+                    const restore = props.onRestoreRevision
+                    if (!restore) return
+                    const result = await restore(revisionId)
+                    setMessage(result.message)
+                    if (result.ok && result.docJson) {
+                      editor?.commands.setContent(JSON.parse(result.docJson) as never)
+                      setRevisions(null)
+                      setPane("write")
+                    }
+                  }
+                : undefined
+            }
+          />
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+function locateNode(editor: Editor | null, locate: number | undefined) {
+  if (!editor || locate === undefined) return
+  let index = 0
+  editor.state.doc.forEach((child, offset) => {
+    if (index === locate) {
+      editor.commands.setTextSelection(offset + 1)
+      const dom = editor.view.nodeDOM(offset)
+      if (dom instanceof HTMLElement) dom.scrollIntoView({ block: "center", behavior: "smooth" })
+    }
+    index += 1
+  })
+}
+
+function MetaFields({
+  meta,
+  setMeta,
+  categories,
+  readOnly,
+}: {
+  meta: StudioEditorProps["initialMeta"]
+  setMeta: (next: StudioEditorProps["initialMeta"]) => void
+  categories: string[]
+  readOnly?: boolean
+}) {
+  return (
+    <div className="mb-3 space-y-2">
+      <label className="block">
+        <span className="sr-only">Title</span>
+        <input
+          value={meta.title}
+          onChange={(event) => setMeta({ ...meta, title: event.target.value })}
+          readOnly={readOnly}
+          placeholder="Title"
+          className="w-full border-0 bg-transparent px-0 text-2xl font-bold outline-none placeholder:text-muted-foreground"
+        />
+      </label>
+      <label className="block">
+        <span className="sr-only">Excerpt</span>
+        <textarea
+          value={meta.excerpt}
+          onChange={(event) => setMeta({ ...meta, excerpt: event.target.value })}
+          readOnly={readOnly}
+          rows={2}
+          placeholder="Excerpt (120-200 characters)"
+          className="w-full resize-none rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
+        />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <select
+          value={meta.category}
+          onChange={(event) => setMeta({ ...meta, category: event.target.value })}
+          disabled={readOnly}
+          aria-label="Category"
+          className="rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm"
+        >
+          <option value="">Category…</option>
+          {categories.map((category) => (
+            <option key={category} value={category}>
+              {category}
+            </option>
+          ))}
+        </select>
+        <input
+          value={meta.coverImage}
+          onChange={(event) => setMeta({ ...meta, coverImage: event.target.value })}
+          readOnly={readOnly}
+          placeholder="Cover image URL"
+          aria-label="Cover image URL"
+          className="min-w-0 flex-1 rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm"
+        />
+        <input
+          value={meta.coverAlt}
+          onChange={(event) => setMeta({ ...meta, coverAlt: event.target.value })}
+          readOnly={readOnly}
+          placeholder="Cover alt text"
+          aria-label="Cover alt text"
+          className="w-40 rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm"
+        />
+        <input
+          value={meta.coverCredit}
+          onChange={(event) => setMeta({ ...meta, coverCredit: event.target.value })}
+          readOnly={readOnly}
+          placeholder="Cover credit"
+          aria-label="Cover credit"
+          className="w-40 rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm"
+        />
+      </div>
+    </div>
+  )
+}
+
+function Toolbar({ editor }: { editor: Editor | null }) {
+  if (!editor) return null
+
+  const button = (
+    label: string,
+    Icon: typeof Bold,
+    action: () => void,
+    active?: boolean,
+  ) => (
+    <button
+      key={label}
+      type="button"
+      aria-label={label}
+      aria-pressed={active}
+      onClick={action}
+      className={`studio-tap inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border ${
+        active ? "bg-muted text-foreground" : "text-muted-foreground"
+      }`}
+    >
+      <Icon className="h-4 w-4" aria-hidden="true" />
+    </button>
+  )
+
+  return (
+    <div className="sticky top-[86px] z-30 -mx-3 mb-3 flex gap-1 overflow-x-auto border-b border-border bg-background/95 px-3 py-1.5 backdrop-blur">
+      {button("Bold", Bold, () => editor.chain().focus().toggleBold().run(), editor.isActive("bold"))}
+      {button("Italic", Italic, () => editor.chain().focus().toggleItalic().run(), editor.isActive("italic"))}
+      {button("Strikethrough", Strikethrough, () => editor.chain().focus().toggleStrike().run(), editor.isActive("strike"))}
+      {button("Heading", ChevronDown, () => editor.chain().focus().toggleHeading({ level: 2 }).run(), editor.isActive("heading", { level: 2 }))}
+      {button("Bulleted list", List, () => editor.chain().focus().toggleBulletList().run(), editor.isActive("bulletList"))}
+      {button("Numbered list", ListOrdered, () => editor.chain().focus().toggleOrderedList().run(), editor.isActive("orderedList"))}
+      {button("Quote", Quote, () => editor.chain().focus().toggleBlockquote().run(), editor.isActive("blockquote"))}
+      {button("Link", Link2, () => {
+        const href = window.prompt("Link URL (https:// or mailto:)")
+        if (!href) return
+        if (!/^(https:\/\/|mailto:|\/|#)/i.test(href)) {
+          window.alert("Only https://, mailto:, / and # links are allowed.")
+          return
+        }
+        editor.chain().focus().extendMarkRange("link").setLink({ href }).run()
+      }, editor.isActive("link"))}
+      {button("Divider", Minus, () => editor.chain().focus().setHorizontalRule().run())}
+      {button("Image", ImageIcon, () => {
+        const src = window.prompt("Image URL (Cloudinary or our CDN)")
+        if (!src) return
+        const alt = window.prompt("Alt text (required)") ?? ""
+        const credit = window.prompt("Credit (required)") ?? ""
+        editor.chain().focus().setImage({ src, alt, credit } as never).run()
+      })}
+      {button("Table", TableIcon, () => editor.chain().focus().insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run())}
+      {button("Callout", Info, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "info" }, content: [{ type: "paragraph" }] }).run())}
+      {button("Warning callout", AlertTriangle, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "warning" }, content: [{ type: "paragraph" }] }).run())}
+      {button("Tip callout", Lightbulb, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "tip" }, content: [{ type: "paragraph" }] }).run())}
+      {button("Spoiler", Sparkles, () => editor.chain().focus().insertContent({ type: "spoilerBlock", attrs: { label: "Spoiler" }, content: [{ type: "paragraph" }] }).run())}
+      {button("Undo", Undo2, () => editor.chain().focus().undo().run())}
+      {button("Redo", Redo2, () => editor.chain().focus().redo().run())}
+      <span className="ml-auto hidden shrink-0 self-center pl-2 text-[11px] text-muted-foreground sm:block">
+        {CALLOUT_KINDS.length} callouts · / for blocks
+      </span>
+    </div>
+  )
+}
+
+function ChecksPanel({
+  report,
+  role,
+  onLocate,
+}: {
+  report: CheckReport | null
+  role: "contributor" | "admin"
+  onLocate: (locate?: number) => void
+}) {
+  if (!report) return <p className="text-sm text-muted-foreground">Running the checks…</p>
+
+  const groups: { severity: "block" | "warn" | "info"; title: string }[] = [
+    { severity: "block", title: role === "admin" ? "Must fix before publishing" : "Must fix before submitting" },
+    { severity: "warn", title: "Worth a look" },
+    { severity: "info", title: "Nudges" },
+  ]
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">
+        {report.canSubmit
+          ? role === "admin"
+            ? "Nothing is blocking. You can publish."
+            : "Nothing is blocking. You can submit for review."
+          : `${report.blocking.length} thing(s) must be fixed before you can ${role === "admin" ? "publish" : "submit"}.`}
+      </p>
+      {groups.map((group) => {
+        const findings = report.findings.filter((finding) => finding.severity === group.severity)
+        if (findings.length === 0) return null
+        return (
+          <section key={group.severity}>
+            <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{group.title}</h3>
+            <ul className="space-y-1.5">
+              {findings.map((finding, index) => (
+                <li key={`${finding.id}-${index}`}>
+                  <button
+                    type="button"
+                    onClick={() => onLocate(finding.locate)}
+                    className={`w-full rounded-md border px-2.5 py-2 text-left text-sm ${
+                      finding.severity === "block"
+                        ? "border-red-500/40 bg-red-500/10"
+                        : finding.severity === "warn"
+                          ? "border-orange-500/40 bg-orange-500/10"
+                          : "border-border bg-muted/30"
+                    }`}
+                  >
+                    {finding.message}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * Version history.
+ *
+ * Loaded on demand: a writer on a slow connection should not pay for the list
+ * until they open it. Each row shows what that version would change against the
+ * text on screen, so "restore" is an informed click, not a guess.
+ */
+function HistoryPanel({
+  revisions,
+  onOpen,
+  onRestore,
+}: {
+  revisions: StudioRevisionSummary[] | null
+  onOpen: () => Promise<void>
+  onRestore?: (revisionId: string) => Promise<void>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    if (revisions !== null) return
+    let cancelled = false
+    setBusy(true)
+    onOpen()
+      .catch(() => {
+        if (!cancelled) setFailed(true)
+      })
+      .finally(() => {
+        if (!cancelled) setBusy(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [revisions, onOpen])
+
+  if (failed) {
+    return <p className="text-sm text-muted-foreground">The version history could not be loaded. Try again in a moment.</p>
+  }
+  if (busy || revisions === null) {
+    return <p className="text-sm text-muted-foreground">Loading the history…</p>
+  }
+  if (revisions.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        No saved versions yet. Every autosave and every submit adds one, so this fills up as you write.
+      </p>
+    )
+  }
+
+  return (
+    <ul className="space-y-2">
+      {revisions.map((revision) => (
+        <li key={revision.id} className="rounded-lg border border-border bg-card/40 px-3 py-2">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span className="text-sm font-medium">{labelFor(revision.reason)}</span>
+            <span className="text-xs text-muted-foreground">
+              v{revision.version} · {new Date(revision.createdAt).toLocaleString()}
+              {revision.wordCount !== null ? ` · ${revision.wordCount} words` : ""}
+            </span>
+            <span className="ml-auto text-xs">
+              {revision.unchanged ? (
+                <span className="text-muted-foreground">same as now</span>
+              ) : (
+                <>
+                  <span className="text-emerald-600 dark:text-emerald-400">+{revision.added}</span>{" "}
+                  <span className="text-red-600 dark:text-red-400">−{revision.removed}</span>
+                </>
+              )}
+            </span>
+          </div>
+          {onRestore && !revision.unchanged ? (
+            <button
+              type="button"
+              onClick={() => void onRestore(revision.id)}
+              className="studio-tap mt-2 rounded border border-border px-2 py-1 text-xs"
+            >
+              Restore this version
+            </button>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function labelFor(reason: string): string {
+  const labels: Record<string, string> = {
+    autosave_checkpoint: "Autosave",
+    manual_save: "Saved",
+    submit: "Submitted",
+    changes_requested: "Changes requested",
+    approve: "Approved",
+    admin_edit: "Editor edit",
+    restore: "Restored",
+  }
+  return labels[reason] ?? reason
+}

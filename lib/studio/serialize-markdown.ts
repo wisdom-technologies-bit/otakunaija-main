@@ -1,0 +1,436 @@
+/**
+ * JSON -> markdown, and markdown -> JSON.
+ *
+ * `posts.content` and `contributor_submissions.content_md` stay markdown so RSS,
+ * the newsletter, search, the news automation and every old reader keep working
+ * unchanged. They are DERIVED from the canonical ProseMirror JSON on every save
+ * by `docToMarkdown`.
+ *
+ * Some studio nodes have no markdown equivalent. They serialise to the nearest
+ * SAFE markdown, never raw HTML:
+ *   callout      -> blockquote with a bold label
+ *   spoilerBlock -> blockquote starting with "Spoiler:" + the label
+ *   embed        -> a plain link to the provider
+ *   citations    -> GFM-style footnote markers and a footnote definition list
+ *   table        -> GFM pipe table
+ * The reverse direction (markdown -> JSON) parses those back as blockquotes and
+ * links. That is lossy on purpose: markdown is a projection of the document,
+ * not a second source of truth.
+ */
+
+import MarkdownIt from "markdown-it"
+import { MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown"
+import type { Node as PMNode } from "@tiptap/pm/model"
+import { studioSchema, type StudioDoc } from "./schema"
+
+type State = Parameters<typeof defaultMarkdownSerializer.nodes.paragraph>[0]
+type Ser = (state: State, node: PMNode, parent: PMNode, index: number) => void
+
+const escapePipe = (value: string) => value.replace(/\|/g, "\\|")
+
+function cellText(state: State, node: PMNode): string {
+  let text = ""
+  node.forEach((child) => {
+    if (child.isText) text += child.text ?? ""
+    else if (child.type.name === "hardBreak") text += " "
+    else text += cellText(state, child)
+  })
+  return escapePipe(text.trim())
+}
+
+const nodes: Record<string, Ser> = {
+  ...(defaultMarkdownSerializer.nodes as unknown as Record<string, Ser>),
+
+  paragraph(state, node, parent, index) {
+    state.renderInline(node)
+    state.closeBlock(node)
+    void parent
+    void index
+  },
+
+  heading(state, node) {
+    const level = Number(node.attrs.level ?? 2)
+    state.write(`${state.repeat("#", Math.min(Math.max(level, 2), 3))} `)
+    state.renderInline(node)
+    state.closeBlock(node)
+  },
+
+  bulletList(state, node) {
+    state.renderList(node, "  ", () => "- ")
+  },
+
+  orderedList(state, node) {
+    state.renderList(node, "  ", (index) => `${index + 1}. `)
+  },
+
+  // Lists are rendered by renderList above, which already writes the bullet /
+  // number prefix for each item; the item only renders its content.
+  listItem(state, node) {
+    state.renderContent(node)
+  },
+
+  blockquote(state, node) {
+    state.wrapBlock("> ", null, node, () => state.renderContent(node))
+  },
+
+  codeBlock(state, node) {
+    const language = String(node.attrs.language ?? "")
+    state.write(`\`\`\`${language}\n`)
+    state.text(node.textContent, false)
+    state.ensureNewLine()
+    state.write("```")
+    state.closeBlock(node)
+  },
+
+  horizontalRule(state, node) {
+    state.write("---")
+    state.closeBlock(node)
+  },
+
+  hardBreak(state, node) {
+    state.write("  \n")
+    state.closeBlock(node)
+  },
+
+  image(state, node) {
+    const alt = String(node.attrs.alt ?? "")
+    const src = String(node.attrs.src ?? "")
+    const caption = String(node.attrs.caption ?? "")
+    state.write(`![${alt}](${src}${caption ? ` "${caption.replace(/"/g, "'")}"` : ""})`)
+    state.closeBlock(node)
+    const credit = String(node.attrs.credit ?? "")
+    if (credit) {
+      state.write(`*Photo: ${credit}*`)
+      state.closeBlock(node)
+    }
+  },
+
+  table(state, node) {
+    const rows: string[][] = []
+    node.forEach((row) => {
+      const cells: string[] = []
+      row.forEach((cell) => cells.push(cellText(state, cell)))
+      rows.push(cells)
+    })
+    if (rows.length === 0) return
+    const width = Math.max(...rows.map((row) => row.length))
+    const pad = (row: string[]) => {
+      const copy = [...row]
+      while (copy.length < width) copy.push("")
+      return `| ${copy.join(" | ")} |`
+    }
+    state.write(pad(rows[0]))
+    state.ensureNewLine()
+    state.write(`| ${Array.from({ length: width }, () => "---").join(" | ")} |`)
+    state.ensureNewLine()
+    for (const row of rows.slice(1)) {
+      state.write(pad(row))
+      state.ensureNewLine()
+    }
+    state.closeBlock(node)
+  },
+
+  callout(state, node) {
+    const label = String(node.attrs.kind ?? "info")
+    const heading = label.charAt(0).toUpperCase() + label.slice(1)
+    state.write(`> **${heading}:** `)
+    state.renderContent(node)
+    state.closeBlock(node)
+  },
+
+  spoilerBlock(state, node) {
+    const label = String(node.attrs.label ?? "Spoiler")
+    state.write(`> **Spoiler: ${label}**`)
+    state.ensureNewLine()
+    state.write("> ")
+    state.renderContent(node)
+    state.closeBlock(node)
+  },
+
+  embed(state, node) {
+    const provider = String(node.attrs.provider ?? "")
+    const id = String(node.attrs.id ?? "")
+    const url =
+      provider === "youtube"
+        ? `https://www.youtube.com/watch?v=${id}`
+        : `https://x.com/i/status/${id}`
+    state.write(`[Embedded ${provider} post](${url})`)
+    state.closeBlock(node)
+  },
+
+  citation(state, node) {
+    state.write(`[^${Number(node.attrs.index ?? 1)}]`)
+  },
+
+  citationsList(state, node) {
+    const items = Array.isArray(node.attrs.items) ? (node.attrs.items as { label: string; url: string }[]) : []
+    items.forEach((item, index) => {
+      state.write(`[^${index + 1}]: ${item.label} — ${item.url}`)
+      state.ensureNewLine()
+    })
+    state.closeBlock(node)
+  },
+}
+
+const marks = {
+  // Keys are OUR schema's mark names; values are prosemirror-markdown's
+  // serializers (it ships em/strong/code/link under those names).
+  bold: defaultMarkdownSerializer.marks.strong,
+  italic: defaultMarkdownSerializer.marks.em,
+  code: defaultMarkdownSerializer.marks.code,
+  link: defaultMarkdownSerializer.marks.link,
+  strike: {
+    open: "~~",
+    close: "~~",
+    mixable: true,
+    expelEnclosingWhitespace: true,
+  },
+}
+
+export const studioMarkdownSerializer = new MarkdownSerializer(nodes, marks)
+
+/** Canonical JSON -> derived markdown. */
+export function docToMarkdown(doc: StudioDoc | null | undefined): string {
+  if (!doc) return ""
+  const node = studioSchema.nodeFromJSON(doc)
+  return studioMarkdownSerializer.serialize(node, { tightLists: true }).trim() + "\n"
+}
+
+// ---------------------------------------------------------------------------
+// markdown -> JSON
+// ---------------------------------------------------------------------------
+
+const md = new MarkdownIt({ html: false, linkify: false, breaks: false })
+
+type JsonNode = { type: string; attrs?: Record<string, unknown>; content?: JsonNode[]; marks?: unknown[]; text?: string }
+
+const MARK_NAMES: Record<string, string> = {
+  strong: "bold",
+  em: "italic",
+  s: "strike",
+}
+
+function inlineFromTokens(tokens: ReturnType<typeof md.parse>): JsonNode[] {
+  const out: JsonNode[] = []
+  const marks: { type: string; attrs?: Record<string, unknown> }[] = []
+  let linkHref: string | null = null
+
+  const push = (node: JsonNode) => {
+    // ProseMirror rejects `{type:"text", text:""}` with a RangeError, and one
+    // empty text node is enough to make an entire article fail to load in the
+    // editor. Drop them here, at the only place they can be created.
+    if (node.type === "text" && (node as { text?: string }).text === "") return
+    if (marks.length > 0) node.marks = [...marks]
+    out.push(node)
+  }
+
+  for (const token of tokens) {
+    switch (token.type) {
+      case "text":
+        push({ type: "text", text: token.content })
+        break
+      case "code_inline_end":
+        break
+      case "softbreak":
+        push({ type: "text", text: " " })
+        break
+      case "hardbreak":
+        push({ type: "hardBreak" })
+        break
+      case "code_inline":
+        push({ type: "text", text: token.content, marks: [{ type: "code" }] })
+        break
+      case "strong_open":
+        marks.push({ type: "bold" })
+        break
+      case "em_open":
+        marks.push({ type: "italic" })
+        break
+      case "s_open":
+        marks.push({ type: "strike" })
+        break
+      case "strong_close":
+      case "em_close":
+      case "s_close":
+        marks.pop()
+        break
+      case "link_open": {
+        linkHref = token.attrGet("href") ?? ""
+        if (linkHref) marks.push({ type: "link", attrs: { href: linkHref } })
+        break
+      }
+      case "link_close":
+        if (linkHref) marks.pop()
+        linkHref = null
+        break
+      case "image":
+        push({
+          type: "image",
+          attrs: {
+            src: token.attrGet("src") ?? "",
+            alt: token.content ?? "",
+            credit: "",
+            caption: token.attrGet("title") ?? "",
+          },
+        })
+        break
+      default:
+        if (token.children) out.push(...inlineFromTokens(token.children))
+        break
+    }
+  }
+  return out
+}
+
+type Cursor = { tokens: ReturnType<typeof md.parse>; i: number }
+
+function parseBlocks(cursor: Cursor, stop: string | null): JsonNode[] {
+  const out: JsonNode[] = []
+  const { tokens } = cursor
+
+  while (cursor.i < tokens.length) {
+    const token = tokens[cursor.i]
+    if (stop && token.type === stop) return out
+
+    switch (token.type) {
+      case "heading_open": {
+        const raw = Number(token.tag.replace("h", ""))
+        const level = Math.min(Math.max(raw, 2), 3)
+        const inline = tokens[cursor.i + 1]
+        out.push({
+          type: "heading",
+          attrs: { level },
+          content: inline ? inlineFromTokens(inline.children ?? []) : [],
+        })
+        cursor.i += 3
+        break
+      }
+      case "paragraph_open": {
+        const inline = tokens[cursor.i + 1]
+        out.push({ type: "paragraph", content: inline ? inlineFromTokens(inline.children ?? []) : [] })
+        cursor.i += 3
+        break
+      }
+      case "blockquote_open": {
+        cursor.i += 1
+        const content = parseBlocks(cursor, "blockquote_close")
+        cursor.i += 1
+        out.push({ type: "blockquote", content: content.length > 0 ? content : [{ type: "paragraph" }] })
+        break
+      }
+      case "bullet_list_open":
+      case "ordered_list_open": {
+        const ordered = token.type === "ordered_list_open"
+        cursor.i += 1
+        const items: JsonNode[] = []
+        while (cursor.i < tokens.length) {
+          const next = tokens[cursor.i]
+          if (next.type === (ordered ? "ordered_list_close" : "bullet_list_close")) {
+            cursor.i += 1
+            break
+          }
+          if (next.type === "list_item_open") {
+            cursor.i += 1
+            const content = parseBlocks(cursor, "list_item_close")
+            cursor.i += 1
+            items.push({ type: "listItem", content: content.length > 0 ? content : [{ type: "paragraph" }] })
+            continue
+          }
+          cursor.i += 1
+        }
+        out.push({
+          type: ordered ? "orderedList" : "bulletList",
+          content: items.length > 0 ? items : [{ type: "listItem", content: [{ type: "paragraph" }] }],
+        })
+        break
+      }
+      case "fence":
+      case "code_block": {
+        out.push({
+          type: "codeBlock",
+          attrs: { language: token.info?.trim() || null },
+          content: token.content ? [{ type: "text", text: token.content.replace(/\n$/, "") }] : [],
+        })
+        cursor.i += 1
+        break
+      }
+      case "hr":
+        out.push({ type: "horizontalRule" })
+        cursor.i += 1
+        break
+      case "table_open": {
+        cursor.i += 1
+        const rows: JsonNode[] = []
+        let current: JsonNode[] | null = null
+        while (cursor.i < tokens.length && tokens[cursor.i].type !== "table_close") {
+          const inner = tokens[cursor.i]
+          if (inner.type === "tr_open") {
+            current = []
+            // Advance, or a table row open would spin forever. A real post with
+            // a GFM table hung the admin editor until this was fixed.
+            cursor.i += 1
+          } else if (inner.type === "tr_close") {
+            if (current) rows.push({ type: "tableRow", content: current })
+            current = null
+            cursor.i += 1
+          } else if (inner.type === "th_open" || inner.type === "td_open") {
+            const inline = tokens[cursor.i + 1]
+            const cell: JsonNode = {
+              type: inner.type === "th_open" ? "tableHeader" : "tableCell",
+              content: [{ type: "paragraph", content: inline ? inlineFromTokens(inline.children ?? []) : [] }],
+            }
+            current?.push(cell)
+            cursor.i += 3
+          } else {
+            cursor.i += 1
+          }
+        }
+        cursor.i += 1
+        out.push({ type: "table", content: rows.length > 0 ? rows : [{ type: "tableRow", content: [] }] })
+        break
+      }
+      case "html_block":
+      case "html_inline":
+        // Never imported: raw HTML is not part of the content model.
+        cursor.i += 1
+        break
+      default:
+        cursor.i += 1
+        break
+    }
+  }
+  return out
+}
+
+/** Markdown -> JSON. Never produces a node outside the schema. */
+export function markdownToDoc(markdown: string): StudioDoc {
+  const cursor: Cursor = { tokens: md.parse(markdown ?? "", {}), i: 0 }
+  const content = parseBlocks(cursor, null)
+  return {
+    type: "doc",
+    content: content.length > 0 ? content : [{ type: "paragraph" }],
+  } as StudioDoc
+}
+
+/**
+ * Round-trip safety check used by the backfill path: convert markdown to JSON and
+ * back, and report whether the result means the same thing.
+ */
+export function isLosslessMarkdownRoundTrip(markdown: string): boolean {
+  const normalise = (value: string) =>
+    value
+      .replace(/\r\n/g, "\n")
+      .replace(/[ \t]+$/gm, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+  const once = normalise(markdown)
+  const back = normalise(docToMarkdown(markdownToDoc(markdown)))
+  return once === back
+}
+
+export function countWordsInDoc(doc: StudioDoc | null | undefined): number {
+  if (!doc) return 0
+  const node = studioSchema.nodeFromJSON(doc)
+  const text = node.textBetween(0, node.content.size, " ", " ")
+  return text.split(/\s+/).filter(Boolean).length
+}

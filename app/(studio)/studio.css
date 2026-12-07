@@ -1,0 +1,183 @@
+/*
+ * Studio surface tokens.
+ *
+ * The public site is dark-only (the root layout forces the dark theme). The
+ * studio is an app, so it supports light and dark: the theme is applied as
+ * `data-studio-theme` on <html> (set before paint by the inline script in
+ * app/(studio)/layout.tsx) and the tokens below are overridden for the whole
+ * studio subtree. No public page is affected because every selector is scoped
+ * to .studio-root or html[data-studio-theme].
+ */
+
+.studio-root {
+  color-scheme: dark;
+  /* The canvas measure the editor and the reading column use. */
+  --studio-measure: 65ch;
+  --studio-sidebar: 15.5rem;
+  --studio-sidebar-collapsed: 4.25rem;
+  --studio-tabbar: 4.25rem;
+}
+
+html[data-studio-theme="light"] .studio-root {
+  color-scheme: light;
+  --background: oklch(0.985 0.003 285);
+  --foreground: oklch(0.19 0.02 285);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.19 0.02 285);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.19 0.02 285);
+  --primary: oklch(0.53 0.2 27);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.95 0.005 285);
+  --secondary-foreground: oklch(0.22 0.02 285);
+  --muted: oklch(0.955 0.004 285);
+  --muted-foreground: oklch(0.47 0.02 285);
+  --accent: oklch(0.53 0.2 27);
+  --accent-foreground: oklch(0.99 0 0);
+  --border: oklch(0.9 0.006 285);
+  --input: oklch(0.92 0.006 285);
+  --ring: oklch(0.53 0.2 27);
+  --sidebar: oklch(0.97 0.004 285);
+  --sidebar-foreground: oklch(0.19 0.02 285);
+  --sidebar-accent: oklch(0.93 0.006 285);
+  --sidebar-border: oklch(0.9 0.006 285);
+}
+
+/* 44px touch targets everywhere in the studio. */
+.studio-tap {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* Bottom bar / sheets respect the phone's safe area. */
+.studio-safe-bottom {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
+}
+
+.studio-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* A calm, dense card. */
+.studio-card {
+  border-radius: calc(var(--radius) + 0.25rem);
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+/* Focus rings: visible on keyboard, invisible on mouse. */
+.studio-root :focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 0.375rem;
+}
+
+/* Skeletons: no layout shift because they occupy the final box. */
+@keyframes studio-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.studio-skeleton {
+  background: linear-gradient(90deg, var(--muted), var(--border), var(--muted));
+  background-size: 200% 100%;
+  border-radius: 0.5rem;
+  animation: studio-skeleton-pulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-root *,
+  .studio-root *::before,
+  .studio-root *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* The writing surface: 65ch measure, generous line height. */
+.studio-canvas .ProseMirror {
+  min-height: 60vh;
+  outline: none;
+  font-size: 1.0625rem;
+  line-height: 1.75;
+}
+
+.studio-canvas .ProseMirror > * + * {
+  margin-top: 0.9em;
+}
+
+.studio-canvas .ProseMirror h2 {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-size: 1.55rem;
+  font-weight: 700;
+  margin-top: 1.6em;
+}
+
+.studio-canvas .ProseMirror h3 {
+  font-family: var(--font-display), system-ui, sans-serif;
+  font-size: 1.25rem;
+  font-weight: 600;
+  margin-top: 1.4em;
+}
+
+.studio-canvas .ProseMirror blockquote {
+  border-left: 3px solid var(--primary);
+  padding-left: 1rem;
+  color: var(--muted-foreground);
+}
+
+.studio-canvas .ProseMirror ul,
+.studio-canvas .ProseMirror ol {
+  padding-left: 1.4rem;
+  list-style: revert;
+}
+
+.studio-canvas .ProseMirror code {
+  background: var(--muted);
+  padding: 0.1rem 0.3rem;
+  border-radius: 0.25rem;
+  font-family: var(--font-mono), monospace;
+  font-size: 0.9em;
+}
+
+.studio-canvas .ProseMirror pre {
+  background: var(--muted);
+  padding: 1rem;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+}
+
+.studio-canvas .ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.studio-canvas .ProseMirror th,
+.studio-canvas .ProseMirror td {
+  border: 1px solid var(--border);
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+}
+
+.studio-canvas .ProseMirror .is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted-foreground);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+/* Touch targets: 44px minimum for anything a thumb has to hit. */
+.studio-tap {
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+}

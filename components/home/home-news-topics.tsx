@@ -6,7 +6,7 @@ import { loadMorePosts } from "@/app/actions/load-more-posts"
 import { HomeSectionHeading } from "@/components/home/home-section-heading"
 import { PostCard } from "@/components/post-card"
 import { nextTabIndex } from "@/lib/tabs-keyboard"
-import type { Post } from "@/lib/posts"
+import type { Post } from "@/lib/post-meta"
 
 type HomeNewsTopicsProps = {
   tabs: readonly string[]
