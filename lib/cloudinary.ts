@@ -37,13 +37,22 @@ export type UploadImageOptions = {
   stripMetadata?: boolean
 }
 
+export type UploadedImage = {
+  url: string
+  publicId: string
+  width: number
+  height: number
+  bytes: number
+  format: string
+}
+
 export async function uploadImageBuffer(
   buffer: Buffer,
   folder = "otakunaija",
   options: UploadImageOptions = {},
-): Promise<{ url: string; publicId: string }> {
+): Promise<UploadedImage> {
   const cl = getCloudinary()
-  return new Promise<{ url: string; publicId: string }>((resolve, reject) => {
+  return new Promise<UploadedImage>((resolve, reject) => {
     const stream = cl.uploader.upload_stream(
       {
         folder,
@@ -56,7 +65,14 @@ export async function uploadImageBuffer(
       (error, result) => {
         if (error) return reject(error)
         if (!result?.secure_url || !result.public_id) return reject(new Error("Cloudinary upload returned incomplete metadata"))
-        resolve({ url: result.secure_url, publicId: result.public_id })
+        resolve({
+          url: result.secure_url,
+          publicId: result.public_id,
+          width: Number(result.width ?? 0),
+          height: Number(result.height ?? 0),
+          bytes: Number(result.bytes ?? buffer.length),
+          format: String(result.format ?? ""),
+        })
       },
     )
     stream.end(buffer)

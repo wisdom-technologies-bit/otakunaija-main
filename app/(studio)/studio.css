@@ -209,3 +209,14 @@ html[data-studio-theme="light"] .studio-root {
     background-color: color-mix(in oklab, var(--primary) 16%, transparent);
   }
 }
+
+/* Native modal dialog: backdrop and centring. */
+.studio-modal {
+  margin: auto;
+  max-height: calc(100dvh - 1.5rem);
+}
+
+.studio-modal::backdrop {
+  background: rgb(0 0 0 / 0.6);
+  backdrop-filter: blur(2px);
+}

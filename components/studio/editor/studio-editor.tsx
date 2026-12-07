@@ -47,6 +47,8 @@ import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { docToMarkdown } from "@/lib/studio/serialize-markdown"
 import { runChecks, type CheckMeta, type CheckReport } from "@/lib/studio/checks"
 import { StudioRenderer } from "@/components/studio/render/document"
+import { ImageUploader, type StudioImageValue } from "@/components/studio/media/image-uploader"
+import { Modal } from "@/components/studio/ui/modal"
 
 type SaveState = "idle" | "saving" | "saved" | "error"
 
@@ -136,6 +138,8 @@ export function StudioEditor(props: StudioEditorProps) {
   const [doc, setDoc] = useState<StudioDoc>(() => (normalizeStoredDoc(initialDoc) as StudioDoc) ?? emptyDoc())
   const [recovered, setRecovered] = useState<StudioDoc | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [inlineImage, setInlineImage] = useState<StudioImageValue | null>(null)
+  const [imageDialogOpen, setImageDialogOpen] = useState(false)
   const dirty = useRef(false)
   const timer = useRef<number | null>(null)
 
@@ -387,8 +391,8 @@ export function StudioEditor(props: StudioEditorProps) {
       <div className="flex-1 px-3 pb-24 pt-3">
         {pane === "write" ? (
           <>
-            <MetaFields meta={meta} setMeta={setMeta} categories={categories} readOnly={readOnly} />
-            <Toolbar editor={editor} />
+            <MetaFields meta={meta} setMeta={setMeta} categories={categories} readOnly={readOnly} role={role} />
+            <Toolbar editor={editor} onInsertImage={() => setImageDialogOpen(true)} />
             <EditorContent editor={editor} />
           </>
         ) : null}
@@ -438,6 +442,70 @@ export function StudioEditor(props: StudioEditorProps) {
           />
         ) : null}
       </div>
+
+      <Modal
+        open={imageDialogOpen}
+        onClose={() => {
+          setImageDialogOpen(false)
+          setInlineImage(null)
+        }}
+        title="Add an image"
+        description="It is uploaded to OtakuNaija and resized on your device first."
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setImageDialogOpen(false)
+                setInlineImage(null)
+              }}
+              className="studio-tap rounded-md border border-border px-3 py-2 text-sm font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!inlineImage || inlineImage.alt.trim().length < 10 || !inlineImage.credit.trim()}
+              onClick={() => {
+                if (!inlineImage) return
+                editor
+                  ?.chain()
+                  .focus()
+                  .setImage({
+                    src: inlineImage.src,
+                    alt: inlineImage.alt,
+                    credit: inlineImage.credit,
+                    caption: inlineImage.caption ?? "",
+                    width: inlineImage.width ?? null,
+                    height: inlineImage.height ?? null,
+                    assetId: inlineImage.assetId ?? null,
+                    focalX: inlineImage.focalX ?? 50,
+                    focalY: inlineImage.focalY ?? 50,
+                  } as never)
+                  .run()
+                setImageDialogOpen(false)
+                setInlineImage(null)
+              }}
+              className="studio-tap rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+            >
+              Insert image
+            </button>
+          </>
+        }
+      >
+        <ImageUploader
+          role={role}
+          kind="inline"
+          value={inlineImage}
+          onChange={setInlineImage}
+          compact
+        />
+        {inlineImage && (inlineImage.alt.trim().length < 10 || !inlineImage.credit.trim()) ? (
+          <p className="mt-2 text-xs text-destructive">
+            Alt text (10 characters or more) and a credit are required before an image can be inserted.
+          </p>
+        ) : null}
+      </Modal>
     </div>
   )
 }
@@ -465,11 +533,13 @@ function MetaFields({
   setMeta,
   categories,
   readOnly,
+  role,
 }: {
   meta: StudioEditorProps["initialMeta"]
   setMeta: (next: StudioEditorProps["initialMeta"]) => void
   categories: string[]
   readOnly?: boolean
+  role: "contributor" | "admin"
 }) {
   return (
     <div className="mb-3 space-y-2">
@@ -509,36 +579,31 @@ function MetaFields({
             </option>
           ))}
         </select>
-        <input
-          value={meta.coverImage}
-          onChange={(event) => setMeta({ ...meta, coverImage: event.target.value })}
-          readOnly={readOnly}
-          placeholder="Cover image URL"
-          aria-label="Cover image URL"
-          className="min-w-0 flex-1 rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm"
-        />
-        <input
-          value={meta.coverAlt}
-          onChange={(event) => setMeta({ ...meta, coverAlt: event.target.value })}
-          readOnly={readOnly}
-          placeholder="Cover alt text"
-          aria-label="Cover alt text"
-          className="w-40 rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm"
-        />
-        <input
-          value={meta.coverCredit}
-          onChange={(event) => setMeta({ ...meta, coverCredit: event.target.value })}
-          readOnly={readOnly}
-          placeholder="Cover credit"
-          aria-label="Cover credit"
-          className="w-40 rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm"
-        />
       </div>
+      <ImageUploader
+        role={role}
+        kind="cover"
+        label="Cover image"
+        disabled={readOnly}
+        value={
+          meta.coverImage
+            ? { src: meta.coverImage, alt: meta.coverAlt, credit: meta.coverCredit }
+            : null
+        }
+        onChange={(next) =>
+          setMeta({
+            ...meta,
+            coverImage: next?.src ?? "",
+            coverAlt: next?.alt ?? "",
+            coverCredit: next?.credit ?? "",
+          })
+        }
+      />
     </div>
   )
 }
 
-function Toolbar({ editor }: { editor: Editor | null }) {
+function Toolbar({ editor, onInsertImage }: { editor: Editor | null; onInsertImage: () => void }) {
   if (!editor) return null
 
   const button = (
@@ -580,13 +645,7 @@ function Toolbar({ editor }: { editor: Editor | null }) {
         editor.chain().focus().extendMarkRange("link").setLink({ href }).run()
       }, editor.isActive("link"))}
       {button("Divider", Minus, () => editor.chain().focus().setHorizontalRule().run())}
-      {button("Image", ImageIcon, () => {
-        const src = window.prompt("Image URL (Cloudinary or our CDN)")
-        if (!src) return
-        const alt = window.prompt("Alt text (required)") ?? ""
-        const credit = window.prompt("Credit (required)") ?? ""
-        editor.chain().focus().setImage({ src, alt, credit } as never).run()
-      })}
+      {button("Image", ImageIcon, onInsertImage)}
       {button("Table", TableIcon, () => editor.chain().focus().insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run())}
       {button("Callout", Info, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "info" }, content: [{ type: "paragraph" }] }).run())}
       {button("Warning callout", AlertTriangle, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "warning" }, content: [{ type: "paragraph" }] }).run())}
