@@ -41,6 +41,7 @@ import {
   ListChecks,
   PenLine,
   History,
+  Slash,
 } from "lucide-react"
 import { studioExtensions, emptyDoc, CALLOUT_KINDS, type StudioDoc } from "@/lib/studio/schema"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
@@ -50,6 +51,8 @@ import { StudioRenderer } from "@/components/studio/render/document"
 import { ImageUploader, type StudioImageValue } from "@/components/studio/media/image-uploader"
 import { Modal } from "@/components/studio/ui/modal"
 import { TagInput } from "./tag-input"
+import { SlashMenu } from "./slash-menu"
+import type { BlockAction } from "@/lib/studio/blocks"
 import { automaticReadTime, resolveReadTime, MAX_OVERRIDE, MIN_OVERRIDE } from "@/lib/studio/read-time"
 import { useStudioChrome } from "@/components/studio/studio-shell"
 
@@ -169,6 +172,8 @@ export function StudioEditor(props: StudioEditorProps) {
   const chrome = useStudioChrome()
   const [inlineImage, setInlineImage] = useState<StudioImageValue | null>(null)
   const [imageDialogOpen, setImageDialogOpen] = useState(false)
+  const [slashAnchor, setSlashAnchor] = useState<{ top: number; left: number } | null>(null)
+  const [embedDialogOpen, setEmbedDialogOpen] = useState(false)
   const dirty = useRef(false)
   const timer = useRef<number | null>(null)
 
@@ -189,6 +194,21 @@ export function StudioEditor(props: StudioEditorProps) {
       const json = instance.getJSON() as StudioDoc
       setDoc(json)
       scheduleSave(json)
+
+      // "/" at the start of an empty block opens the block palette. The slash
+      // itself is removed so the block is empty again when a block is chosen.
+      const { state } = instance
+      const { $from } = state.selection
+      if (
+        state.selection.empty &&
+        $from.parent.isTextblock &&
+        $from.parent.textContent === "/" &&
+        $from.parent.type.name !== "codeBlock"
+      ) {
+        const coords = instance.view.coordsAtPos($from.pos)
+        instance.chain().deleteRange({ from: $from.pos - 1, to: $from.pos }).run()
+        setSlashAnchor({ top: coords.bottom, left: coords.left })
+      }
     },
   })
 
@@ -365,6 +385,82 @@ export function StudioEditor(props: StudioEditorProps) {
 
   const blocking = report?.blocking.length ?? 0
 
+  /**
+   * Executes a registry action. Every branch is a single ProseMirror
+   * transaction, so one undo puts the document back exactly as it was.
+   */
+  const runBlock = useCallback(
+    (action: BlockAction) => {
+      if (!editor) return
+      setSlashAnchor(null)
+      const chain = editor.chain().focus()
+      switch (action.type) {
+        case "paragraph":
+          chain.setParagraph().run()
+          break
+        case "heading":
+          chain.setNode("heading", { level: action.level }).run()
+          break
+        case "bulletList":
+          chain.toggleBulletList().run()
+          break
+        case "orderedList":
+          chain.toggleOrderedList().run()
+          break
+        case "blockquote":
+          chain.toggleBlockquote().run()
+          break
+        case "codeBlock":
+          chain.toggleCodeBlock().run()
+          break
+        case "divider":
+          chain.setHorizontalRule().run()
+          break
+        case "callout":
+          chain
+            .insertContent({ type: "callout", attrs: { kind: action.kind }, content: [{ type: "paragraph" }] })
+            .run()
+          break
+        case "spoiler":
+          chain
+            .insertContent({ type: "spoilerBlock", attrs: { label: action.label }, content: [{ type: "paragraph" }] })
+            .run()
+          break
+        case "table":
+          chain.insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run()
+          break
+        case "image":
+          setImageDialogOpen(true)
+          break
+        case "embed":
+          setEmbedDialogOpen(true)
+          break
+        case "citation": {
+          // The marker goes where the caret is; the list is created once at the
+          // end of the document if it is not there yet.
+          const current = editor.getJSON() as { content?: { type?: string }[] }
+          const existing = (current.content ?? []).filter((node) => node.type === "citation").length
+          let index = 1
+          editor.state.doc.descendants((node) => {
+            if (node.type.name === "citation") index += 1
+            return true
+          })
+          chain.insertContent({ type: "citation", attrs: { index: Math.max(index, existing + 1) } }).run()
+          const hasList = (editor.getJSON() as { content?: { type?: string }[] }).content?.some(
+            (node) => node.type === "citationsList",
+          )
+          if (!hasList) {
+            editor.chain().focus("end").insertContent({ type: "citationsList", attrs: { items: [] } }).run()
+          }
+          break
+        }
+        default:
+          break
+      }
+    },
+    [editor],
+  )
+
   return (
     <div className="flex min-h-dvh flex-col bg-background">
       {/* top bar */}
@@ -408,6 +504,8 @@ export function StudioEditor(props: StudioEditorProps) {
             </button>
           ) : null}
         </div>
+
+        {slashAnchor ? <SlashMenu anchor={slashAnchor} onPick={runBlock} onClose={() => setSlashAnchor(null)} /> : null}
 
         <div className="flex gap-1 overflow-x-auto px-2 pb-1" role="tablist" aria-label="Editor panes">
           {(
@@ -478,7 +576,15 @@ export function StudioEditor(props: StudioEditorProps) {
               tagSuggestions={props.tagSuggestions ?? []}
               wordCount={wordCount}
             />
-            <Toolbar editor={editor} onInsertImage={() => setImageDialogOpen(true)} />
+            <Toolbar
+              editor={editor}
+              onInsertImage={() => setImageDialogOpen(true)}
+              onInsertBlock={() => {
+                if (!editor) return
+                const coords = editor.view.coordsAtPos(editor.state.selection.$from.pos)
+                setSlashAnchor({ top: coords.bottom, left: coords.left })
+              }}
+            />
             <EditorContent editor={editor} />
           </>
         ) : null}
@@ -537,6 +643,15 @@ export function StudioEditor(props: StudioEditorProps) {
           />
         ) : null}
       </div>
+
+      <EmbedDialog
+        open={embedDialogOpen}
+        onClose={() => setEmbedDialogOpen(false)}
+        onInsert={(provider, id) => {
+          editor?.chain().focus().insertContent({ type: "embed", attrs: { provider, id } }).run()
+          setEmbedDialogOpen(false)
+        }}
+      />
 
       <Modal
         open={imageDialogOpen}
@@ -766,7 +881,15 @@ function MetaFields({
   )
 }
 
-function Toolbar({ editor, onInsertImage }: { editor: Editor | null; onInsertImage: () => void }) {
+function Toolbar({
+  editor,
+  onInsertImage,
+  onInsertBlock,
+}: {
+  editor: Editor | null
+  onInsertImage: () => void
+  onInsertBlock: () => void
+}) {
   if (!editor) return null
 
   const button = (
@@ -810,6 +933,7 @@ function Toolbar({ editor, onInsertImage }: { editor: Editor | null; onInsertIma
       {button("Divider", Minus, () => editor.chain().focus().setHorizontalRule().run())}
       {button("Image", ImageIcon, onInsertImage)}
       {button("Table", TableIcon, () => editor.chain().focus().insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run())}
+      {button("Insert block", Slash, onInsertBlock)}
       {button("Callout", Info, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "info" }, content: [{ type: "paragraph" }] }).run())}
       {button("Warning callout", AlertTriangle, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "warning" }, content: [{ type: "paragraph" }] }).run())}
       {button("Tip callout", Lightbulb, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "tip" }, content: [{ type: "paragraph" }] }).run())}
@@ -977,4 +1101,89 @@ function labelFor(reason: string): string {
     restore: "Restored",
   }
   return labels[reason] ?? reason
+}
+
+/**
+ * Embed: a provider and an id, never a URL.
+ *
+ * The renderer builds the iframe itself from the allow list, so a pasted URL
+ * cannot become arbitrary third-party script on the article page.
+ */
+function EmbedDialog({
+  open,
+  onClose,
+  onInsert,
+}: {
+  open: boolean
+  onClose: () => void
+  onInsert: (provider: "youtube" | "x", id: string) => void
+}) {
+  const [provider, setProvider] = useState<"youtube" | "x">("youtube")
+  const [id, setId] = useState("")
+
+  // A pasted URL is reduced to its id: writers copy links, not ids.
+  const cleanId = (() => {
+    const raw = id.trim()
+    if (!raw) return ""
+    if (provider === "youtube") {
+      const match = raw.match(/(?:youtu\.be\/|v=|embed\/)([\w-]{6,})/)
+      return match ? match[1] : raw.replace(/[^\w-]/g, "")
+    }
+    const match = raw.match(/status\/(\d+)/)
+    return match ? match[1] : raw.replace(/[^\d]/g, "")
+  })()
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Embed a video or post"
+      description="Only YouTube and X are allowed. The player loads when the reader taps it."
+      size="sm"
+      footer={
+        <>
+          <button type="button" onClick={onClose} className="studio-tap rounded-md border border-border px-3 py-1.5 text-sm">
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={!cleanId}
+            onClick={() => {
+              onInsert(provider, cleanId)
+              setId("")
+            }}
+            className="studio-tap rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+          >
+            Insert
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <label className="block">
+          <span className="text-xs font-medium">Provider</span>
+          <select
+            value={provider}
+            onChange={(event) => setProvider(event.target.value as "youtube" | "x")}
+            className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+          >
+            <option value="youtube">YouTube</option>
+            <option value="x">X (Twitter)</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="text-xs font-medium">{provider === "youtube" ? "Video link or id" : "Post link or id"}</span>
+          <input
+            value={id}
+            onChange={(event) => setId(event.target.value)}
+            placeholder={provider === "youtube" ? "https://youtu.be/…" : "https://x.com/…/status/…"}
+            className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+          />
+          <span className="mt-1 block text-[11px] text-muted-foreground">
+            {cleanId ? `Will embed: ${cleanId}` : "Paste the link and the id is picked out for you."}
+          </span>
+        </label>
+      </div>
+    </Modal>
+  )
 }
