@@ -63,3 +63,5 @@ export const EARNINGS_POOL_PERCENT = 40
 
 export const STUDIO_THEME_STORAGE_KEY = "otakunaija:studio:theme"
 export const STUDIO_SIDEBAR_STORAGE_KEY = "otakunaija:studio:sidebar-collapsed"
+/** Per-user: the editor's focus mode collapses the sidebar and hides mobile tabs. */
+export const STUDIO_EDITOR_FOCUS_STORAGE_KEY = "otakunaija:studio:editor-focus"

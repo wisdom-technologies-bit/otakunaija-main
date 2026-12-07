@@ -49,6 +49,7 @@ import { runChecks, type CheckMeta, type CheckReport } from "@/lib/studio/checks
 import { StudioRenderer } from "@/components/studio/render/document"
 import { ImageUploader, type StudioImageValue } from "@/components/studio/media/image-uploader"
 import { Modal } from "@/components/studio/ui/modal"
+import { useStudioChrome } from "@/components/studio/studio-shell"
 
 type SaveState = "idle" | "saving" | "saved" | "error"
 
@@ -138,6 +139,7 @@ export function StudioEditor(props: StudioEditorProps) {
   const [doc, setDoc] = useState<StudioDoc>(() => (normalizeStoredDoc(initialDoc) as StudioDoc) ?? emptyDoc())
   const [recovered, setRecovered] = useState<StudioDoc | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const chrome = useStudioChrome()
   const [inlineImage, setInlineImage] = useState<StudioImageValue | null>(null)
   const [imageDialogOpen, setImageDialogOpen] = useState(false)
   const dirty = useRef(false)
@@ -225,6 +227,15 @@ export function StudioEditor(props: StudioEditorProps) {
     },
     [save],
   )
+
+  // At 1280px the three-pane editor needs the width: collapse the sidebar to
+  // icons the first time the editor opens there. The writer can expand it again
+  // with the focus toggle, and that choice is remembered.
+  useEffect(() => {
+    if (!chrome || typeof window === "undefined") return
+    if (window.matchMedia("(min-width: 1280px)").matches && !chrome.focusMode) chrome.setFocusMode(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // Checks run on every pause in typing, not on every keystroke.
   useEffect(() => {
@@ -317,6 +328,18 @@ export function StudioEditor(props: StudioEditorProps) {
                 ? message || "Not saved"
                 : message || (saveState === "saved" ? "Saved" : "")}
           </span>
+          {chrome ? (
+            <button
+              type="button"
+              onClick={() => chrome.setFocusMode(!chrome.focusMode)}
+              aria-pressed={chrome.focusMode}
+              aria-label={chrome.focusMode ? "Leave focus mode" : "Focus mode: collapse the sidebar"}
+              title={chrome.focusMode ? "Leave focus mode" : "Focus mode"}
+              className="studio-tap rounded border border-border px-2 py-1 text-xs"
+            >
+              {chrome.focusMode ? "Focus on" : "Focus"}
+            </button>
+          ) : null}
           <a href={classicHref} className="studio-tap rounded border border-border px-2 py-1 text-xs">
             Classic editor
           </a>
