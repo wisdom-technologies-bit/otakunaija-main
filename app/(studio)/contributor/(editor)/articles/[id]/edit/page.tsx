@@ -7,6 +7,7 @@ import { markdownToDoc } from "@/lib/studio/serialize-markdown"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import type { StudioDoc } from "@/lib/studio/schema"
 import { ContributorEditor } from "@/components/studio/editor/contributor-editor"
+import { listTagSuggestions } from "@/lib/studio/queries"
 import { ClassicContributorEditor } from "@/components/studio/editor/classic-contributor-editor"
 
 export const metadata: Metadata = {
@@ -45,6 +46,7 @@ export default async function EditArticlePage({
     coverAlt: "",
     coverCredit: submission.cover_credit ?? "",
     sources: (submission.sources as { url: string; label: string }[] | null) ?? [],
+    readTime: submission.read_time_override ?? null,
   }
 
   // The classic editor is kept for one release: `?classic=1`.
@@ -71,11 +73,14 @@ export default async function EditArticlePage({
       ? (normalizeStoredDoc(markdownToDoc(submission.content_md)) as StudioDoc)
       : null
 
+  const tagSuggestions = await listTagSuggestions()
+
   return (
     <ContributorEditor
       id={submission.id}
       doc={doc}
       meta={meta}
+      tagSuggestions={tagSuggestions}
       categories={[...BLOG_CATEGORIES]}
       readOnly={readOnly}
     />

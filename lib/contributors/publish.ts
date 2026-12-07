@@ -14,7 +14,7 @@
  */
 
 import { sql } from "@/lib/db"
-import { computeReadTime } from "@/lib/news/publish"
+import { resolveReadTime, countWords } from "@/lib/studio/read-time"
 import { pickUniqueSlug, slugifyTitle } from "@/lib/news/slug"
 import { sanitizeContributorMarkdown } from "./markdown"
 import { allowedImageHosts } from "./images"
@@ -57,7 +57,8 @@ export async function approveAndPublish(input: PublishInput): Promise<PublishOut
   )
   const category = (input.edits?.category ?? submission.category ?? "").trim()
   const tags = input.edits?.tags ?? submission.tags ?? []
-  const readTime = computeReadTime(content)
+  // A contributor's manual read time survives approval; otherwise words / 200.
+  const readTime = resolveReadTime(countWords(content), submission.read_time_override ?? null)
   const author = input.contributorDisplayName
   const note = input.edits?.editorNote ?? submission.editor_note
   const edited =

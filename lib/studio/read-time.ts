@@ -33,3 +33,10 @@ export function resolveReadTime(wordCount: number, override?: number | null): nu
 export function countWords(text: string): number {
   return text.split(/\s+/).filter(Boolean).length
 }
+
+/** The override if it is a usable minute count, otherwise null. */
+export function validOverride(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value)) return null
+  if (value < MIN_OVERRIDE || value > MAX_OVERRIDE) return null
+  return value
+}

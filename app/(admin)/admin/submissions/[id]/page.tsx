@@ -9,6 +9,7 @@ import { SubmissionReviewActions } from "@/components/admin/submission-review"
 import { ContributorMarkdown } from "@/components/contributors/contributor-markdown"
 import { BLOG_CATEGORIES } from "@/lib/posts"
 import { TRUST_LEVEL_LABELS, type TrustLevel } from "@/lib/contributors/constants"
+import { resolveReadTime } from "@/lib/studio/read-time"
 import { diffLines, diffSummary } from "@/lib/contributors/diff"
 import { formatDate } from "@/lib/posts"
 import { cn } from "@/lib/utils"
@@ -29,6 +30,7 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
   const events = await listSubmissionEvents(submission.id)
   const similarity = submission.similarity
   const canReview = submission.status === "submitted" || submission.status === "changes_requested"
+  const readMinutes = resolveReadTime(submission.word_count, submission.read_time_override ?? null)
   const diff = livePost ? diffLines(livePost.content, submission.content_md) : null
   const summary = diff ? diffSummary(diff) : null
 
@@ -41,9 +43,22 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
           </p>
           <h1 className="mt-1 font-display text-2xl font-bold md:text-3xl">{submission.title || "Untitled"}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {submission.word_count} words · {submission.category ?? "no category"} ·{" "}
+            {submission.word_count} words · {readMinutes} min read
+            {submission.read_time_override ? " (set by the writer)" : ""} ·{" "}
+            {submission.category ?? "no category"} ·{" "}
             {submission.submitted_at ? `submitted ${formatDate(submission.submitted_at)}` : "not submitted"}
           </p>
+          {(submission.tags ?? []).length > 0 ? (
+            <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Tags">
+              {(submission.tags ?? []).map((tag) => (
+                <li key={tag} className="rounded-full bg-primary/12 px-2 py-0.5 text-[11px] font-medium text-primary">
+                  #{tag}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-[11px] text-amber-600 dark:text-amber-400">No tags</p>
+          )}
         </div>
         <Link href="/admin/submissions" className="text-xs font-medium text-primary underline underline-offset-2">
           Back to the queue
@@ -65,6 +80,10 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
               <p className="text-sm text-muted-foreground">{submission.cover_credit ? `Cover: ${submission.cover_credit}` : "No cover credit"}</p>
               <h3 className="mt-4 font-display text-xl font-bold">{submission.title}</h3>
               <p className="mt-1 text-sm text-muted-foreground">{submission.excerpt}</p>
+              <p className="mt-2 text-xs text-muted-foreground">
+                {readMinutes} min read
+                {(submission.tags ?? []).length > 0 ? ` · ${(submission.tags ?? []).map((tag) => `#${tag}`).join(" ")}` : ""}
+              </p>
               <div className="prose-anime prose prose-invert mt-4 max-w-none prose-sm md:prose-base">
                 <ContributorMarkdown markdown={submission.content_md} />
               </div>

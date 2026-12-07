@@ -14,6 +14,8 @@ export type StudioFeatures = {
   revisions: boolean
   /** contributor_notifications */
   notifications: boolean
+  /** contributor_submissions.read_time_override (studio-52, 1.5) */
+  submissionExtras: boolean
 }
 
 let cached: { at: number; value: StudioFeatures } | null = null
@@ -47,16 +49,19 @@ async function columnExists(table: string, column: string): Promise<boolean> {
 /** Cached for 30s so a page render does not probe four times. */
 export async function studioFeatures(): Promise<StudioFeatures> {
   if (cached && Date.now() - cached.at < TTL_MS) return cached.value
-  const [contentJsonPosts, contentJsonSubmissions, revisions, notifications] = await Promise.all([
-    columnExists("posts", "content_json"),
-    columnExists("contributor_submissions", "content_json"),
-    tableExists("content_revisions"),
-    tableExists("contributor_notifications"),
-  ])
+  const [contentJsonPosts, contentJsonSubmissions, revisions, notifications, readTimeOverride] =
+    await Promise.all([
+      columnExists("posts", "content_json"),
+      columnExists("contributor_submissions", "content_json"),
+      tableExists("content_revisions"),
+      tableExists("contributor_notifications"),
+      columnExists("contributor_submissions", "read_time_override"),
+    ])
   const value: StudioFeatures = {
     contentJson: contentJsonPosts && contentJsonSubmissions,
     revisions,
     notifications,
+    submissionExtras: readTimeOverride,
   }
   cached = { at: Date.now(), value }
   return value

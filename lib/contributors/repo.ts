@@ -14,6 +14,7 @@ import { sql } from "@/lib/db"
 import type { ContributorSession } from "./auth"
 import { CONTRIBUTOR_TERMS_VERSION, type TrustLevel } from "./constants"
 import { countWords } from "./words"
+import { studioFeatures } from "@/lib/studio/features"
 
 export { countWords }
 
@@ -46,6 +47,39 @@ export type SubmissionStatus =
   | "withdrawn"
   | "unpublished"
 
+
+/**
+ * Read time override, feature-detected.
+ *
+ * `contributor_submissions.read_time_override` arrives with studio-52's SQL. On
+ * a deploy that runs before the owner applies it, the write is skipped and the
+ * article simply keeps the calculated read time: no error, no lost draft.
+ *
+ * Scoped by contributor_id and status, so a stale tab cannot write to someone
+ * else's row or to a submission that is already under review.
+ */
+async function writeReadTimeOverride(
+  id: number,
+  contributorId: number,
+  override: number | null | undefined,
+): Promise<void> {
+  if (override === undefined) return
+  const features = await studioFeatures()
+  if (!features.submissionExtras) return
+  const value = typeof override === "number" && Number.isInteger(override) ? override : null
+  try {
+    await sql`
+      UPDATE contributor_submissions
+         SET read_time_override = ${value}
+       WHERE id = ${id}
+         AND contributor_id = ${contributorId}
+         AND status IN ('draft', 'changes_requested')
+    `
+  } catch {
+    /* the column may have been dropped between the probe and the write */
+  }
+}
+
 export type SubmissionRow = {
   id: number
   contributor_id: number
@@ -60,6 +94,8 @@ export type SubmissionRow = {
   cover_credit: string | null
   category: string | null
   tags: string[] | null
+  /** Manual read time in minutes; null means "calculate from the words". */
+  read_time_override?: number | null
   sources: { url: string; label: string }[] | null
   status: SubmissionStatus
   editor_note: string | null
@@ -412,10 +448,13 @@ export async function saveSubmissionDraft(
     contentMd: string
     sources: { url: string; label: string }[]
     wordCount: number
+    /** Manual read time in minutes, or null for "calculate it". */
+    readTimeOverride?: number | null
     /** Canonical studio JSON. Null/undefined keeps a markdown-only draft. */
     contentJson?: unknown
   },
 ): Promise<SubmissionRow | null> {
+  await writeReadTimeOverride(id, contributorId, input.readTimeOverride)
   const rows = (await sql`
     UPDATE contributor_submissions
        SET title = ${input.title},
@@ -456,9 +495,11 @@ export async function submitSubmission(
     sources: { url: string; label: string }[]
     wordCount: number
     similarity: SubmissionSimilarity
+    readTimeOverride?: number | null
     contentJson?: unknown
   },
 ): Promise<SubmissionRow | null> {
+  await writeReadTimeOverride(id, contributorId, input.readTimeOverride)
   const rows = (await sql`
     WITH updated AS (
       UPDATE contributor_submissions

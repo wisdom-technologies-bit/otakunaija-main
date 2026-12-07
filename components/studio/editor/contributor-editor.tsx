@@ -22,9 +22,11 @@ export function ContributorEditor(props: {
     coverAlt: string
     coverCredit: string
     sources: { url: string; label: string }[]
+    readTime?: number | null
   }
   categories: string[]
   readOnly: boolean
+  tagSuggestions?: string[]
 }) {
   return (
     <StudioEditor
@@ -34,6 +36,7 @@ export function ContributorEditor(props: {
       initialMeta={props.meta}
       categories={props.categories}
       readOnly={props.readOnly}
+      tagSuggestions={props.tagSuggestions ?? []}
       onSave={(payload) => saveStudioDraftAction(props.id, payload)}
       onSubmit={(payload) => submitStudioForReviewAction(props.id, payload)}
       onListRevisions={(docJson) => listStudioRevisionsAction(props.id, docJson)}

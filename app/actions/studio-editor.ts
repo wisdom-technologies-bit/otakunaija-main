@@ -15,7 +15,8 @@
 import { revalidatePath } from "next/cache"
 import { enqueuePushEvent } from "@/lib/push"
 import { createPost, updatePost } from "@/lib/admin-queries"
-import { resolveReadTime, countWords } from "@/lib/studio/read-time"
+import { resolveReadTime, countWords, validOverride } from "@/lib/studio/read-time"
+import { normaliseTags, MAX_CONTRIBUTOR_TAGS } from "@/lib/studio/tags"
 import { sql } from "@/lib/db"
 import { getCurrentSession } from "@/lib/auth"
 import { requireContributorForAction } from "@/lib/contributors/session"
@@ -88,7 +89,7 @@ function normalise(payload: Payload) {
       : [],
     slug: String(payload.slug ?? "").slice(0, 120),
     author: String(payload.author ?? "").slice(0, 120),
-    readTime: typeof payload.readTime === "number" ? payload.readTime : null,
+    readTime: validOverride(payload.readTime),
     featured: Boolean(payload.featured),
     trending: Boolean(payload.trending),
   }
@@ -161,6 +162,7 @@ export async function saveStudioDraftAction(id: number, payload: Payload): Promi
     contentJson: prepared.doc,
     sources: prepared.meta.sources,
     wordCount: prepared.wordCount,
+    readTimeOverride: prepared.meta.readTime,
   })
   if (!saved) return { ok: false, message: "This submission is read-only while it waits for review." }
 
@@ -233,6 +235,7 @@ export async function submitStudioForReviewAction(id: number, payload: Payload):
     sources: prepared.meta.sources,
     wordCount: prepared.wordCount,
     similarity,
+    readTimeOverride: prepared.meta.readTime,
   })
   if (!submitted) return { ok: false, message: "This submission has already been sent for review." }
 

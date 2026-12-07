@@ -49,6 +49,8 @@ import { runChecks, type CheckMeta, type CheckReport } from "@/lib/studio/checks
 import { StudioRenderer } from "@/components/studio/render/document"
 import { ImageUploader, type StudioImageValue } from "@/components/studio/media/image-uploader"
 import { Modal } from "@/components/studio/ui/modal"
+import { TagInput } from "./tag-input"
+import { automaticReadTime, resolveReadTime, MAX_OVERRIDE, MIN_OVERRIDE } from "@/lib/studio/read-time"
 import { useStudioChrome } from "@/components/studio/studio-shell"
 
 type SaveState = "idle" | "saving" | "saved" | "error"
@@ -258,6 +260,26 @@ export function StudioEditor(props: StudioEditorProps) {
     [save],
   )
 
+  // The latest document, for effects that fire outside the editor's onUpdate.
+  const docRef = useRef(doc)
+  useEffect(() => {
+    docRef.current = doc
+  }, [doc])
+
+  // A metadata edit (title, tags, read time, cover, sources) is a change worth
+  // saving even if the writer never types another word. Keyed on the serialised
+  // metadata so a re-render with the same values does not save in a loop.
+  const metaSignature = JSON.stringify(meta)
+  const firstMeta = useRef(true)
+  useEffect(() => {
+    if (firstMeta.current) {
+      firstMeta.current = false
+      return
+    }
+    if (readOnly) return
+    scheduleSave(docRef.current)
+  }, [metaSignature, readOnly, scheduleSave])
+
   // At 1280px the three-pane editor needs the width: collapse the sidebar to
   // icons the first time the editor opens there. The writer can expand it again
   // with the focus toggle, and that choice is remembered.
@@ -454,6 +476,7 @@ export function StudioEditor(props: StudioEditorProps) {
               role={role}
               extras={props.documentExtras?.(meta, setMeta)}
               tagSuggestions={props.tagSuggestions ?? []}
+              wordCount={wordCount}
             />
             <Toolbar editor={editor} onInsertImage={() => setImageDialogOpen(true)} />
             <EditorContent editor={editor} />
@@ -463,6 +486,15 @@ export function StudioEditor(props: StudioEditorProps) {
         {pane === "preview" ? (
           <article className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
             <h1 className="text-2xl font-bold">{meta.title || "Untitled"}</h1>
+            <p className="mt-1 text-sm opacity-70">{meta.excerpt}</p>
+            <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs opacity-60">
+              <span>{resolveReadTime(wordCount, meta.readTime)} min read</span>
+              {meta.tags.map((tag) => (
+                <span key={tag} className="rounded-full bg-primary/15 px-2 py-0.5 text-[11px] text-primary">
+                  #{tag}
+                </span>
+              ))}
+            </p>
             <StudioRenderer doc={doc as never} />
           </article>
         ) : null}
@@ -599,6 +631,7 @@ function MetaFields({
   role,
   extras,
   tagSuggestions,
+  wordCount,
 }: {
   meta: StudioEditorProps["initialMeta"]
   setMeta: (next: StudioEditorProps["initialMeta"]) => void
@@ -607,7 +640,16 @@ function MetaFields({
   role: "contributor" | "admin"
   extras?: ReactNode
   tagSuggestions: string[]
+  wordCount: number
 }) {
+  // Read time: automatic unless the writer turns the override on. The automatic
+  // number is live (words / 200) so they can see it change as they type.
+  const autoMinutes = automaticReadTime(wordCount)
+  const [overrideOn, setOverrideOn] = useState(meta.readTime != null)
+  useEffect(() => {
+    if (meta.readTime != null && !overrideOn) setOverrideOn(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meta.readTime])
   return (
     <div className="mb-3 space-y-2">
       <label className="block">
@@ -646,6 +688,59 @@ function MetaFields({
             </option>
           ))}
         </select>
+        {role === "contributor" ? (
+          <>
+            <TagInput
+              value={meta.tags}
+              onChange={(tags) => setMeta({ ...meta, tags })}
+              suggestions={tagSuggestions}
+              disabled={readOnly}
+              hint="Up to 5. Readers browse by tag."
+            />
+            <div className="rounded-md border border-border bg-card/40 px-2 py-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium">Read time</span>
+                <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={overrideOn}
+                    disabled={readOnly}
+                    onChange={(event) => {
+                      setOverrideOn(event.target.checked)
+                      setMeta({ ...meta, readTime: event.target.checked ? autoMinutes : null })
+                    }}
+                    className="h-3.5 w-3.5 rounded border-border accent-primary"
+                  />
+                  Set manually
+                </label>
+              </div>
+              {overrideOn ? (
+                <div className="mt-1 flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={MIN_OVERRIDE}
+                    max={MAX_OVERRIDE}
+                    value={meta.readTime ?? autoMinutes}
+                    disabled={readOnly}
+                    aria-label="Read time in minutes"
+                    onChange={(event) => {
+                      const value = Number(event.target.value)
+                      setMeta({ ...meta, readTime: Number.isFinite(value) ? value : null })
+                    }}
+                    className="w-16 rounded-md border border-border bg-background px-2 py-1 text-sm"
+                  />
+                  <span className="text-[11px] text-muted-foreground">
+                    minutes (1-{MAX_OVERRIDE}). Automatic would be {autoMinutes}.
+                  </span>
+                </div>
+              ) : (
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  {autoMinutes} min, calculated from {wordCount.toLocaleString()} words at 200 wpm.
+                </p>
+              )}
+            </div>
+          </>
+        ) : null}
       </div>
       <ImageUploader
         role={role}

@@ -15,6 +15,7 @@ export const MAX_TAG_LENGTH = 30
 
 export function normaliseTag(raw: string): string {
   return raw
+    .trim()
     .replace(/^#+/, "")
     .replace(/\s+/g, " ")
     .trim()

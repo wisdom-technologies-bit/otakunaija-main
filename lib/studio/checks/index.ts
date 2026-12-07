@@ -150,6 +150,21 @@ export const CHECKS: ((doc: JsonNode, meta: CheckMeta) => Finding[])[] = [
     if (!meta.category) {
       findings.push({ id: "category", severity: "block", message: "Pick a category before submitting." })
     }
+    // Tags are how readers find the article again; no tags is a warning, never
+    // a blocker (Prompt 52, 1.5).
+    if (meta.tags.length === 0) {
+      findings.push({
+        id: "tags-missing",
+        severity: "warn",
+        message: "Add up to 5 tags so readers browsing the site can find this.",
+      })
+    } else if (meta.tags.length > 5) {
+      findings.push({
+        id: "tags-too-many",
+        severity: "warn",
+        message: `${meta.tags.length} tags. Five is the maximum that fits the article header.`,
+      })
+    }
     if (!meta.coverImage) {
       findings.push({ id: "cover-missing", severity: "block", message: "Add a cover image." })
     } else {
