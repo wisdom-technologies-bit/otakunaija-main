@@ -30,7 +30,7 @@ import { extractMarkdownLinks } from "@/lib/contributors/markdown"
 import { sendSubmissionReceivedEmail } from "@/lib/contributors/email"
 import { newsletterConfig } from "@/lib/newsletter/config"
 import type { TrustLevel } from "@/lib/contributors/constants"
-import { validateStudioDoc } from "@/lib/studio/validate"
+import { validateStudioDoc, firstIssue } from "@/lib/studio/validate"
 import { docToMarkdown, markdownToDoc } from "@/lib/studio/serialize-markdown"
 import { runChecks, type CheckMeta } from "@/lib/studio/checks"
 import {
@@ -40,7 +40,14 @@ import {
   type RevisionSummary,
 } from "@/lib/studio/revisions"
 
-export type StudioSaveResult = { ok: boolean; message: string; savedAt?: number; wordCount?: number }
+export type StudioSaveResult = {
+  ok: boolean
+  message: string
+  savedAt?: number
+  wordCount?: number
+  /** Top-level block to scroll to when the write was rejected. */
+  locate?: number
+}
 export type StudioSubmitResult = StudioSaveResult & { failures?: string[] }
 
 type Payload = {
@@ -91,13 +98,13 @@ function prepare(payload: Payload, role: "contributor" | "admin") {
   }
   const validation = validateStudioDoc(parsedDoc)
   if (!validation.ok) {
-    return {
-      ok: false as const,
-      message: `The document was rejected at ${validation.issues[0]?.path || "the root"}: ${validation.issues[0]?.message ?? "unknown problem"}`,
-    }
+    const issue = firstIssue(validation)
+    return { ok: false as const, message: issue.message, locate: issue.locate }
   }
   const meta = normalise(payload)
-  const doc = parsedDoc as Record<string, unknown>
+  // The validated document is the NORMALISED one: null/empty/default attributes
+  // are gone, so what we store is what the schema actually means.
+  const doc = validation.doc
   const markdown = docToMarkdown(doc)
   const checkMeta: CheckMeta = {
     ...meta,
@@ -122,7 +129,7 @@ export async function saveStudioDraftAction(id: number, payload: Payload): Promi
   }
 
   const prepared = prepare(payload, "contributor")
-  if (!prepared.ok) return { ok: false, message: prepared.message }
+  if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
 
   const existing = await getSubmissionForContributor(id, contributor.id)
   if (!existing) return { ok: false, message: "That draft was not found." }
@@ -169,7 +176,7 @@ export async function submitStudioForReviewAction(id: number, payload: Payload):
   }
 
   const prepared = prepare(payload, "contributor")
-  if (!prepared.ok) return { ok: false, message: prepared.message }
+  if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
 
   const existing = await getSubmissionForContributor(id, contributor.id)
   if (!existing) return { ok: false, message: "That draft was not found." }
@@ -267,7 +274,7 @@ export async function saveAdminStudioDocAction(postId: number, payload: Payload)
   await requireAdmin()
 
   const prepared = prepare(payload, "admin")
-  if (!prepared.ok) return { ok: false, message: prepared.message }
+  if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
 
   const rows = (await sql`
     UPDATE posts
@@ -300,7 +307,7 @@ export async function publishAdminStudioDocAction(postId: number, payload: Paylo
   await requireAdmin()
 
   const prepared = prepare(payload, "admin")
-  if (!prepared.ok) return { ok: false, message: prepared.message }
+  if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
   // An admin may publish with warnings outstanding, but the findings are still
   // returned so the reason for any override is visible before the click.
   if (prepared.report.blocking.length > 0) {

@@ -181,3 +181,31 @@ html[data-studio-theme="light"] .studio-root {
   display: inline-flex;
   align-items: center;
 }
+
+/* --------------------------------------------------------------------------
+   Locate: the node the server (or a check) rejected flashes so the writer can
+   see what "locate" means. Motion is removed for prefers-reduced-motion.
+   -------------------------------------------------------------------------- */
+.studio-locate-flash {
+  animation: studio-locate 1.6s ease-out;
+  outline: 2px solid var(--primary);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+@keyframes studio-locate {
+  0%,
+  60% {
+    background-color: color-mix(in oklab, var(--primary) 22%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-locate-flash {
+    animation: none;
+    background-color: color-mix(in oklab, var(--primary) 16%, transparent);
+  }
+}

@@ -4,6 +4,7 @@ import { notFound } from "next/navigation"
 import { sql } from "@/lib/db"
 import { BLOG_CATEGORIES } from "@/lib/post-meta"
 import { markdownToDoc } from "@/lib/studio/serialize-markdown"
+import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import type { StudioDoc } from "@/lib/studio/schema"
 import { AdminEditor } from "@/components/studio/editor/admin-editor"
 
@@ -41,9 +42,9 @@ export default async function AdminStudioPage({ params }: { params: Promise<{ id
   if (!post) notFound()
 
   const doc: StudioDoc | null = post.content_json
-    ? (post.content_json as StudioDoc)
+    ? (normalizeStoredDoc(post.content_json) as StudioDoc)
     : post.content
-      ? (markdownToDoc(post.content) as StudioDoc)
+      ? (normalizeStoredDoc(markdownToDoc(post.content)) as StudioDoc)
       : null
 
   return (

@@ -43,6 +43,7 @@ import {
   History,
 } from "lucide-react"
 import { studioExtensions, emptyDoc, CALLOUT_KINDS, type StudioDoc } from "@/lib/studio/schema"
+import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { docToMarkdown } from "@/lib/studio/serialize-markdown"
 import { runChecks, type CheckMeta, type CheckReport } from "@/lib/studio/checks"
 import { StudioRenderer } from "@/components/studio/render/document"
@@ -67,10 +68,16 @@ export type StudioEditorProps = {
   readOnly?: boolean
   categories: string[]
   /** Server actions, passed in so the same component serves both roles. */
-  onSave: (payload: StudioEditorPayload) => Promise<{ ok: boolean; message: string; savedAt?: number; wordCount?: number }>
+  onSave: (payload: StudioEditorPayload) => Promise<{
+    ok: boolean
+    message: string
+    savedAt?: number
+    wordCount?: number
+    locate?: number
+  }>
   onSubmit?: (
     payload: StudioEditorPayload,
-  ) => Promise<{ ok: boolean; message: string; failures?: string[]; wordCount?: number }>
+  ) => Promise<{ ok: boolean; message: string; failures?: string[]; wordCount?: number; locate?: number }>
   /** Version history: list, and restore one version into the draft. */
   onListRevisions?: (docJson: string) => Promise<{ ok: boolean; revisions: StudioRevisionSummary[]; message?: string }>
   onRestoreRevision?: (revisionId: string) => Promise<{ ok: boolean; message: string; docJson?: string }>
@@ -124,7 +131,9 @@ export function StudioEditor(props: StudioEditorProps) {
   const [pane, setPane] = useState<"write" | "preview" | "checks" | "history">("write")
   const [revisions, setRevisions] = useState<StudioRevisionSummary[] | null>(null)
   const [report, setReport] = useState<CheckReport | null>(null)
-  const [doc, setDoc] = useState<StudioDoc>(initialDoc ?? emptyDoc())
+  // Stored JSON is normalised on read: drafts saved before link `title` was
+  // allowed must submit without the writer rewriting them.
+  const [doc, setDoc] = useState<StudioDoc>(() => (normalizeStoredDoc(initialDoc) as StudioDoc) ?? emptyDoc())
   const [recovered, setRecovered] = useState<StudioDoc | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const dirty = useRef(false)
@@ -132,7 +141,7 @@ export function StudioEditor(props: StudioEditorProps) {
 
   const editor = useEditor({
     extensions: studioExtensions,
-    content: (initialDoc ?? emptyDoc()) as never,
+    content: ((normalizeStoredDoc(initialDoc) as StudioDoc) ?? emptyDoc()) as never,
     editable: !readOnly,
     immediatelyRender: false,
     editorProps: {
@@ -184,6 +193,10 @@ export function StudioEditor(props: StudioEditorProps) {
         } else {
           setSaveState("error")
           setMessage(result.message)
+          if (result.locate !== undefined) {
+            setPane("write")
+            locateNode(editor, result.locate)
+          }
         }
       } catch {
         setSaveState("error")
@@ -268,8 +281,16 @@ export function StudioEditor(props: StudioEditorProps) {
     try {
       const result = await onSubmit(payload(editor.getJSON() as StudioDoc))
       setMessage(result.ok ? result.message : [result.message, ...(result.failures ?? [])].join(" · "))
-      if (result.ok) dirty.current = false
-      else setPane("checks")
+      if (result.ok) {
+        dirty.current = false
+      } else {
+        setPane("checks")
+        // Show the writer WHERE the problem is, not just that there is one.
+        if (result.locate !== undefined) {
+          setPane("write")
+          locateNode(editor, result.locate)
+        }
+      }
     } finally {
       setSubmitting(false)
     }
@@ -428,7 +449,12 @@ function locateNode(editor: Editor | null, locate: number | undefined) {
     if (index === locate) {
       editor.commands.setTextSelection(offset + 1)
       const dom = editor.view.nodeDOM(offset)
-      if (dom instanceof HTMLElement) dom.scrollIntoView({ block: "center", behavior: "smooth" })
+      if (dom instanceof HTMLElement) {
+        dom.scrollIntoView({ block: "center", behavior: "smooth" })
+        // A visible flash, so "locate" is not a silent scroll.
+        dom.classList.add("studio-locate-flash")
+        window.setTimeout(() => dom.classList.remove("studio-locate-flash"), 1600)
+      }
     }
     index += 1
   })

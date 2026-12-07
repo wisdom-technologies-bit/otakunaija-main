@@ -51,15 +51,25 @@ type JsonNode = {
   text?: string
 }
 
-type Walked = { node: JsonNode; index: number }
+type Walked = {
+  node: JsonNode
+  /** Flat index in document order (used for stable keys). */
+  index: number
+  /**
+   * Index of the TOP-LEVEL block this node belongs to. The editor's locate
+   * action scrolls to a top-level block, so a nested image must report the
+   * block that contains it, not its own flat position.
+   */
+  block: number
+}
 
 function walk(doc: JsonNode): Walked[] {
   const out: Walked[] = []
-  const visit = (node: JsonNode) => {
-    out.push({ node, index: out.length })
-    node.content?.forEach(visit)
+  const visit = (node: JsonNode, block: number) => {
+    out.push({ node, index: out.length, block })
+    node.content?.forEach((child) => visit(child, block))
   }
-  doc.content?.forEach(visit)
+  doc.content?.forEach((node, index) => visit(node, index))
   return out
 }
 
@@ -179,7 +189,7 @@ export const CHECKS: ((doc: JsonNode, meta: CheckMeta) => Finding[])[] = [
   // --- images -----------------------------------------------------------
   (doc) => {
     const findings: Finding[] = []
-    walk(doc).forEach(({ node, index }) => {
+    walk(doc).forEach(({ node, block }) => {
       if (node.type !== "image") return
       const src = String(node.attrs?.src ?? "")
       if (!isAllowedImageSrc(src)) {
@@ -187,14 +197,14 @@ export const CHECKS: ((doc: JsonNode, meta: CheckMeta) => Finding[])[] = [
           id: "image-host",
           severity: "block",
           message: `Image host is not allowed: ${src.slice(0, 60)}`,
-          locate: index,
+          locate: block,
         })
       }
       if (!String(node.attrs?.alt ?? "").trim()) {
-        findings.push({ id: "image-alt", severity: "block", message: "Every image needs alt text.", locate: index })
+        findings.push({ id: "image-alt", severity: "block", message: "Every image needs alt text.", locate: block })
       }
       if (!String(node.attrs?.credit ?? "").trim()) {
-        findings.push({ id: "image-credit", severity: "block", message: "Every image needs a credit.", locate: index })
+        findings.push({ id: "image-credit", severity: "block", message: "Every image needs a credit.", locate: block })
       }
     })
     return findings
@@ -207,18 +217,18 @@ export const CHECKS: ((doc: JsonNode, meta: CheckMeta) => Finding[])[] = [
     let previousLevel = 1
     const seen = new Map<string, number>()
 
-    headings.forEach(({ node, index }) => {
+    headings.forEach(({ node, block }) => {
       const text = textOf(node).trim()
       const level = Number(node.attrs?.level ?? 2)
       if (!text) {
-        findings.push({ id: "heading-empty", severity: "block", message: "A heading is empty.", locate: index })
+        findings.push({ id: "heading-empty", severity: "block", message: "A heading is empty.", locate: block })
       }
       if (level > previousLevel + 1) {
         findings.push({
           id: "heading-skip",
           severity: "block",
           message: `Heading "${text}" jumps from h${previousLevel} to h${level}.`,
-          locate: index,
+          locate: block,
         })
       }
       previousLevel = level
@@ -231,7 +241,7 @@ export const CHECKS: ((doc: JsonNode, meta: CheckMeta) => Finding[])[] = [
             id: "heading-duplicate",
             severity: "warn",
             message: `The heading "${text}" appears more than once.`,
-            locate: index,
+            locate: block,
           })
         }
       }
@@ -281,7 +291,7 @@ export const CHECKS: ((doc: JsonNode, meta: CheckMeta) => Finding[])[] = [
         id: "citations-mismatch",
         severity: "block",
         message: `${markers.length} citation markers but ${items.length} entries in the sources list.`,
-        locate: markers[markers.length - 1]?.index,
+        locate: markers[markers.length - 1]?.block,
       })
     }
     return findings
@@ -314,7 +324,7 @@ export const CHECKS: ((doc: JsonNode, meta: CheckMeta) => Finding[])[] = [
       })
     }
 
-    walk(doc).forEach(({ node, index }) => {
+    walk(doc).forEach(({ node, block }) => {
       if (node.type !== "paragraph") return
       const paragraphWords = words(textOf(node)).length
       if (paragraphWords > 120) {
@@ -322,7 +332,7 @@ export const CHECKS: ((doc: JsonNode, meta: CheckMeta) => Finding[])[] = [
           id: "paragraph-length",
           severity: "warn",
           message: `A paragraph is ${paragraphWords} words. Break it up.`,
-          locate: index,
+          locate: block,
         })
       }
     })

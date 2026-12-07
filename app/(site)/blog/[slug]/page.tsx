@@ -20,6 +20,7 @@ import { ExpandableExcerpt } from "@/components/expandable-excerpt"
 import { CommentsSection } from "@/components/comments/CommentsSection"
 import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
 import { StudioRenderer, extractHeadings, type StudioDocument } from "@/components/studio/render/document"
+import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { ArticleToc } from "@/components/studio/render/article-toc"
 import { ReadingProgress } from "@/components/studio/render/reading-progress"
 import { ContributorMarkdown } from "@/components/contributors/contributor-markdown"
@@ -83,7 +84,7 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   const isContributorPost = Boolean(post.contributor_id)
   // Studio articles carry canonical JSON; posts written before the studio have
   // content_json === null and keep the exact markdown path below.
-  const studioDoc = (post.content_json ?? null) as StudioDocument | null
+  const studioDoc = (post.content_json ? normalizeStoredDoc(post.content_json) : null) as StudioDocument | null
   const studioHeadings = studioDoc ? extractHeadings(studioDoc) : []
   const contributor = post.contributor_id ? await getContributorById(post.contributor_id) : null
   const authorUrl = contributor ? `https://otakunaija.name.ng/authors/${contributor.slug}` : "https://otakunaija.name.ng"
