@@ -16,7 +16,7 @@
  *    scrolls horizontally, the panes are tabs, nothing is hover-only
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { EditorContent, useEditor } from "@tiptap/react"
 import type { Editor } from "@tiptap/core"
 import {
@@ -67,9 +67,27 @@ export type StudioEditorProps = {
     coverAlt: string
     coverCredit: string
     sources: { url: string; label: string }[]
+    /** Admin-only fields. Contributors never send these and the server ignores them. */
+    slug?: string
+    author?: string
+    readTime?: number | null
+    featured?: boolean
+    trending?: boolean
   }
   readOnly?: boolean
   categories: string[]
+  /**
+   * Extra controls for the Document panel, rendered with the live metadata so
+   * the admin panel's fields stay in sync with what the editor will save.
+   */
+  documentExtras?: (meta: StudioEditorMeta, setMeta: (next: StudioEditorMeta) => void) => ReactNode
+  /** Existing tags on the site, for autosuggest. */
+  tagSuggestions?: string[]
+  /**
+   * How far below the viewport top the editor's sticky bars sit. The admin area
+   * has its own sticky header, so the admin studio passes its height.
+   */
+  topOffsetClass?: string
   /** Server actions, passed in so the same component serves both roles. */
   onSave: (payload: StudioEditorPayload) => Promise<{
     ok: boolean
@@ -88,6 +106,8 @@ export type StudioEditorProps = {
   classicHref: string
   submitLabel?: string
 }
+
+export type StudioEditorMeta = StudioEditorProps["initialMeta"]
 
 export type StudioRevisionSummary = {
   id: string
@@ -120,6 +140,11 @@ export type StudioEditorPayload = {
   coverCredit: string
   sources: { url: string; label: string }[]
   contentMd: string
+  slug?: string
+  author?: string
+  readTime?: number | null
+  featured?: boolean
+  trending?: boolean
 }
 
 const AUTOSAVE_MS = 2000
@@ -177,6 +202,11 @@ export function StudioEditor(props: StudioEditorProps) {
       coverCredit: meta.coverCredit,
       sources: meta.sources,
       contentMd: docToMarkdown(current),
+      slug: meta.slug,
+      author: meta.author,
+      readTime: meta.readTime ?? null,
+      featured: meta.featured,
+      trending: meta.trending,
     }),
     [meta],
   )
@@ -316,7 +346,9 @@ export function StudioEditor(props: StudioEditorProps) {
   return (
     <div className="flex min-h-dvh flex-col bg-background">
       {/* top bar */}
-      <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur">
+      <header
+        className={`sticky ${props.topOffsetClass ?? "top-0"} z-40 border-b border-border bg-background/95 backdrop-blur`}
+      >
         <div className="flex items-center gap-2 px-3 py-2">
           <a href={role === "admin" ? "/admin/posts" : "/contributor"} className="studio-tap text-sm text-muted-foreground">
             ← Back
@@ -414,7 +446,15 @@ export function StudioEditor(props: StudioEditorProps) {
       <div className="flex-1 px-3 pb-24 pt-3">
         {pane === "write" ? (
           <>
-            <MetaFields meta={meta} setMeta={setMeta} categories={categories} readOnly={readOnly} role={role} />
+            <MetaFields
+              meta={meta}
+              setMeta={setMeta}
+              categories={categories}
+              readOnly={readOnly}
+              role={role}
+              extras={props.documentExtras?.(meta, setMeta)}
+              tagSuggestions={props.tagSuggestions ?? []}
+            />
             <Toolbar editor={editor} onInsertImage={() => setImageDialogOpen(true)} />
             <EditorContent editor={editor} />
           </>
@@ -557,12 +597,16 @@ function MetaFields({
   categories,
   readOnly,
   role,
+  extras,
+  tagSuggestions,
 }: {
   meta: StudioEditorProps["initialMeta"]
   setMeta: (next: StudioEditorProps["initialMeta"]) => void
   categories: string[]
   readOnly?: boolean
   role: "contributor" | "admin"
+  extras?: ReactNode
+  tagSuggestions: string[]
 }) {
   return (
     <div className="mb-3 space-y-2">
@@ -622,6 +666,7 @@ function MetaFields({
           })
         }
       />
+      {extras}
     </div>
   )
 }

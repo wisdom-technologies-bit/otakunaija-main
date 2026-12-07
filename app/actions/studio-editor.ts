@@ -13,6 +13,9 @@
  */
 
 import { revalidatePath } from "next/cache"
+import { enqueuePushEvent } from "@/lib/push"
+import { createPost, updatePost } from "@/lib/admin-queries"
+import { resolveReadTime, countWords } from "@/lib/studio/read-time"
 import { sql } from "@/lib/db"
 import { getCurrentSession } from "@/lib/auth"
 import { requireContributorForAction } from "@/lib/contributors/session"
@@ -61,6 +64,11 @@ type Payload = {
   coverAlt?: string
   coverCredit?: string
   sources?: { url: string; label: string }[]
+  slug?: string
+  author?: string
+  readTime?: number | null
+  featured?: boolean
+  trending?: boolean
 }
 
 function normalise(payload: Payload) {
@@ -78,6 +86,11 @@ function normalise(payload: Payload) {
           label: String(source?.label ?? "").slice(0, 120),
         }))
       : [],
+    slug: String(payload.slug ?? "").slice(0, 120),
+    author: String(payload.author ?? "").slice(0, 120),
+    readTime: typeof payload.readTime === "number" ? payload.readTime : null,
+    featured: Boolean(payload.featured),
+    trending: Boolean(payload.trending),
   }
 }
 
@@ -270,20 +283,41 @@ async function requireAdmin() {
   return session
 }
 
+/**
+ * The post fields the studio writes. One builder, so save, publish and create
+ * cannot drift apart.
+ */
+function postInputFromPrepared(prepared: ReturnType<typeof prepare> & { ok: true }, doc: unknown) {
+  const words = countWords(prepared.markdown)
+  return {
+    title: prepared.meta.title,
+    excerpt: prepared.meta.excerpt,
+    content: prepared.markdown,
+    category: prepared.meta.category || "News",
+    cover_image: prepared.meta.coverImage || null,
+    author: prepared.meta.author || "OtakuNaija Team",
+    tags: prepared.meta.tags,
+    featured: prepared.meta.featured,
+    trending: prepared.meta.trending,
+    read_time: resolveReadTime(words, prepared.meta.readTime),
+    slug: prepared.meta.slug || undefined,
+    content_json: doc,
+    writeContentJson: true,
+  }
+}
+
 export async function saveAdminStudioDocAction(postId: number, payload: Payload): Promise<StudioSaveResult> {
   await requireAdmin()
 
   const prepared = prepare(payload, "admin")
   if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
+  if (!prepared.meta.title.trim()) return { ok: false, message: "Add a title before saving." }
 
-  const rows = (await sql`
-    UPDATE posts
-       SET content_json = ${JSON.stringify(prepared.doc)}::jsonb,
-           content = ${prepared.markdown}
-     WHERE id = ${postId}
-     RETURNING id
-  `) as unknown as { id: number }[]
-  if (rows.length === 0) return { ok: false, message: "That post was not found." }
+  try {
+    await updatePost({ id: postId, ...postInputFromPrepared(prepared, prepared.doc) })
+  } catch {
+    return { ok: false, message: "That post could not be saved. It may have been deleted." }
+  }
 
   void recordRevision({
     entityType: "post",
@@ -308,29 +342,77 @@ export async function publishAdminStudioDocAction(postId: number, payload: Paylo
 
   const prepared = prepare(payload, "admin")
   if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
-  // An admin may publish with warnings outstanding, but the findings are still
-  // returned so the reason for any override is visible before the click.
+  // Alt text, credit and the other blockers are enforced here for admins too:
+  // a live article with an undescribed image is a published defect.
   if (prepared.report.blocking.length > 0) {
     return {
       ok: false,
-      message: "These are normally blocking. Fix them, or publish from the classic editor with a reason.",
+      message: "These must be fixed before publishing.",
       failures: prepared.report.blocking.map((finding) => finding.message),
+      locate: prepared.report.blocking[0]?.locate,
     }
   }
 
-  const rows = (await sql`
-    UPDATE posts
-       SET content_json = ${JSON.stringify(prepared.doc)}::jsonb,
-           content = ${prepared.markdown}
-     WHERE id = ${postId}
-     RETURNING id, slug
-  `) as unknown as { id: number; slug: string }[]
-  if (rows.length === 0) return { ok: false, message: "That post was not found." }
+  let post
+  try {
+    post = await updatePost({ id: postId, ...postInputFromPrepared(prepared, prepared.doc) })
+  } catch {
+    return { ok: false, message: "That post could not be published. It may have been deleted." }
+  }
 
+  void enqueuePushEvent("post", post.id).catch(() => {})
   revalidatePath("/blog")
-  revalidatePath(`/blog/${rows[0].slug}`)
+  revalidatePath(`/blog/${post.slug}`)
   revalidatePath("/admin/posts")
+  revalidatePath("/rss.xml")
+  revalidatePath("/sitemap.xml")
   return { ok: true, message: "Published", wordCount: prepared.wordCount }
+}
+
+/**
+ * Creates a post from the studio. Used by /admin/posts/new, including the
+ * news-automation prefill, and returns the new id so the client can move to the
+ * edit URL.
+ */
+export async function createAdminStudioPostAction(
+  payload: Payload,
+  options: { newsId?: number } = {},
+): Promise<StudioSubmitResult & { postId?: number }> {
+  await requireAdmin()
+
+  const prepared = prepare(payload, "admin")
+  if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
+  if (!prepared.meta.title.trim()) return { ok: false, message: "Add a title before saving." }
+  if (!prepared.meta.category) return { ok: false, message: "Pick a category before saving." }
+
+  let post
+  try {
+    post = await createPost(postInputFromPrepared(prepared, prepared.doc))
+  } catch {
+    return { ok: false, message: "The post could not be created. Try again." }
+  }
+
+  const newsId = options.newsId
+  if (newsId && Number.isInteger(newsId) && newsId > 0) {
+    try {
+      const baseUrl = process.env.NEWS_API_URL
+      const apiKey = process.env.NEWS_API_KEY
+      if (!baseUrl || !apiKey) throw new Error("News API is not configured")
+      const response = await fetch(`${baseUrl.replace(/\/$/, "")}/api/news/${newsId}/mark-inserted`, {
+        method: "POST",
+        headers: { "X-News-Api-Key": apiKey },
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (!response.ok) throw new Error(`News API returned ${response.status}`)
+    } catch (error) {
+      console.error("[admin] Failed to mark news item as inserted", error)
+    }
+  }
+
+  void enqueuePushEvent("post", post.id).catch(() => {})
+  revalidatePath("/admin/posts")
+  revalidatePath("/blog")
+  return { ok: true, message: "Post created", wordCount: prepared.wordCount, postId: post.id }
 }
 
 // ---------------------------------------------------------------------------

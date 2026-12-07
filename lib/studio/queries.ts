@@ -535,3 +535,24 @@ export async function getStatusCounts(contributorId: number): Promise<Record<str
   for (const row of rows) out[row.status] = Number(row.c)
   return out
 }
+
+/**
+ * Tags already used on the site, for the editor's autosuggest.
+ *
+ * Best effort: a missing table or an empty site returns an empty list and the
+ * writer simply types a tag. Never throws into a page render.
+ */
+export async function listTagSuggestions(limit = 40): Promise<string[]> {
+  try {
+    const rows = (await sql`
+      SELECT tag
+        FROM (SELECT DISTINCT unnest(tags) AS tag FROM posts WHERE tags IS NOT NULL) AS t
+       WHERE tag IS NOT NULL AND tag <> ''
+       ORDER BY tag
+       LIMIT ${limit}
+    `) as { tag: string }[]
+    return rows.map((row) => row.tag)
+  } catch {
+    return []
+  }
+}

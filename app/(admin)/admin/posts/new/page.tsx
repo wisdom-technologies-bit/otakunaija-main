@@ -1,13 +1,28 @@
+import type { Metadata } from "next"
 import { PostEditor, type NewsPrefill } from "@/components/admin/post-editor"
+import { AdminNewPost } from "@/components/studio/editor/admin-editor"
+import { markdownToDoc, isLosslessMarkdownRoundTrip } from "@/lib/studio/serialize-markdown"
+import { listTagSuggestions } from "@/lib/studio/queries"
+import type { StudioDoc } from "@/lib/studio/schema"
+import { BLOG_CATEGORIES } from "@/lib/post-meta"
 
-export const metadata = { title: "New Post" }
+export const metadata: Metadata = { title: "New Post" }
+export const dynamic = "force-dynamic"
 
+/**
+ * `/admin/posts/new` opens the studio by default.
+ *
+ * The classic form is still reachable at `?classic=1` for one release. The
+ * news-automation prefill (`?newsId=`) is converted from its markdown to the
+ * canonical document, and if that conversion would lose something the writer is
+ * told instead of being handed a mangled article.
+ */
 export default async function NewPostPage({
   searchParams,
 }: {
-  searchParams: Promise<{ newsId?: string }>
+  searchParams: Promise<{ newsId?: string; classic?: string }>
 }) {
-  const { newsId: rawNewsId } = await searchParams
+  const { newsId: rawNewsId, classic } = await searchParams
   const newsId = Number(rawNewsId)
   const hasValidNewsId = Number.isInteger(newsId) && newsId > 0
   let newsPrefill: NewsPrefill | undefined
@@ -46,14 +61,57 @@ export default async function NewPostPage({
     }
   }
 
+  const notice = loadFailed ? (
+    <div className="mb-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-600 dark:text-amber-400">
+      Could not load the linked headline. Starting with a blank post.
+    </div>
+  ) : null
+
+  // The classic (markdown source) editor, kept for one release.
+  if (classic === "1") {
+    return (
+      <>
+        {notice}
+        <PostEditor mode="create" newsPrefill={newsPrefill} />
+      </>
+    )
+  }
+
+  const doc: StudioDoc | null = newsPrefill
+    ? (markdownToDoc(newsPrefill.content) as StudioDoc)
+    : null
+  const lossy = newsPrefill ? !isLosslessMarkdownRoundTrip(newsPrefill.content) : false
+  const tagSuggestions = await listTagSuggestions()
+
   return (
     <>
-      {loadFailed ? (
-        <div className="mb-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-500">
-          Could not load the linked headline — starting with a blank post.
+      {notice}
+      {lossy ? (
+        <div className="mx-3 mt-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-600 dark:text-amber-400">
+          The linked headline uses formatting the studio cannot represent exactly. Check the text before publishing.
         </div>
       ) : null}
-      <PostEditor mode="create" newsPrefill={newsPrefill} />
+      <AdminNewPost
+        doc={doc}
+        categories={[...BLOG_CATEGORIES]}
+        tagSuggestions={tagSuggestions}
+        newsId={hasValidNewsId ? newsId : undefined}
+        meta={{
+          title: newsPrefill?.title ?? "",
+          excerpt: newsPrefill?.excerpt ?? "",
+          category: newsPrefill ? "News" : "",
+          tags: [],
+          coverImage: newsPrefill?.cover_image ?? "",
+          coverAlt: "",
+          coverCredit: "",
+          sources: [],
+          slug: "",
+          author: "OtakuNaija Team",
+          readTime: null,
+          featured: false,
+          trending: false,
+        }}
+      />
     </>
   )
 }
