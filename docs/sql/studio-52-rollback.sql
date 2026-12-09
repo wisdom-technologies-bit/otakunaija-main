@@ -6,4 +6,10 @@ ALTER TABLE contributor_submissions
 ALTER TABLE contributor_submissions
   DROP COLUMN IF EXISTS read_time_override;
 
+-- 3.1 media library. The images themselves live in Cloudinary; dropping this
+-- table loses only the record of them, never a file an article points at.
+DROP INDEX IF EXISTS studio_media_assets_contributor_idx;
+DROP INDEX IF EXISTS studio_media_assets_recent_idx;
+DROP TABLE IF EXISTS studio_media_assets;
+
 COMMIT;

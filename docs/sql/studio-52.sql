@@ -29,3 +29,31 @@ EXCEPTION
 END $$;
 
 COMMIT;
+
+-- ---------------------------------------------------------------------------
+-- 3.1  The media library: one row per accepted upload.
+--      Before this an upload left nothing behind but a URL inside one article,
+--      so nobody could answer who uploaded it, whether it is credited, or
+--      whether it is used anywhere else.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS studio_media_assets (
+  id             bigserial PRIMARY KEY,
+  public_id      text NOT NULL UNIQUE,
+  url            text NOT NULL,
+  kind           text NOT NULL CHECK (kind IN ('avatar', 'cover', 'inline')),
+  format         text,
+  width          integer,
+  height         integer,
+  bytes          integer,
+  alt            text,
+  credit         text,
+  contributor_id bigint REFERENCES contributors(id) ON DELETE SET NULL,
+  admin_email    text,
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS studio_media_assets_recent_idx
+  ON studio_media_assets (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS studio_media_assets_contributor_idx
+  ON studio_media_assets (contributor_id);

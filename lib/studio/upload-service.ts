@@ -14,6 +14,7 @@
  */
 
 import { isCloudinaryConfigured, uploadImageBuffer, type UploadedImage } from "@/lib/cloudinary"
+import { recordMediaAsset } from "@/lib/studio/media-assets"
 import {
   IMAGE_MAX_BYTES,
   contributorUploadFolder,
@@ -91,6 +92,21 @@ export async function acceptImageUpload(input: {
     const uploaded: UploadedImage = await uploadImageBuffer(buffer, uploadFolder(actor, kind), {
       stripMetadata: true,
     })
+    // Recorded in the media library. It returns null when the SQL has not been
+    // run, and never throws: a successful upload must not be turned into an
+    // error by bookkeeping.
+    await recordMediaAsset(
+      {
+        publicId: uploaded.publicId,
+        url: uploaded.url,
+        kind,
+        format: uploaded.format || sniffed.ext,
+        width: uploaded.width,
+        height: uploaded.height,
+        bytes: uploaded.bytes,
+      },
+      actor,
+    )
     return {
       status: 200,
       body: {
