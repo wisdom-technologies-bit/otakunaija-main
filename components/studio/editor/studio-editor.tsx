@@ -56,6 +56,7 @@ import { SlashMenu } from "./slash-menu"
 import { ConflictDialog } from "./conflict-dialog"
 import { OutlinePanel } from "./outline-panel"
 import { collectExternalLinks, type LinkResult } from "@/lib/studio/link-check"
+import { SocialPreview } from "./social-preview"
 import { cleanPastedHtml, importRemoteImage, planPaste } from "@/lib/studio/smart-paste"
 import { useTabLock } from "./use-tab-lock"
 import { clearSnapshot, readSnapshot, shouldOfferRecovery, snapshotKey, writeSnapshot, writeSnapshotSync } from "@/lib/studio/local-store"
@@ -938,6 +939,17 @@ export function StudioEditor(props: StudioEditorProps) {
               </p>
               <StudioRenderer doc={doc as never} />
             </article>
+          )}
+
+          {pane === "checks" || pane === "history" ? null : (
+            <div className="mt-8 border-t border-border pt-4">
+              <SocialPreview
+                title={meta.title}
+                excerpt={meta.excerpt}
+                slug={meta.slug ?? ""}
+                coverImage={meta.coverImage}
+              />
+            </div>
           )}
         </aside>
       </div>
