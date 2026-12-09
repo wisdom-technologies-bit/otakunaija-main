@@ -43,6 +43,7 @@ import {
   History,
   Slash,
   ListTree,
+  FolderOpen,
 } from "lucide-react"
 import { studioExtensions, emptyDoc, CALLOUT_KINDS, type StudioDoc } from "@/lib/studio/schema"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
@@ -50,6 +51,7 @@ import { docToMarkdown } from "@/lib/studio/serialize-markdown"
 import { runChecks, type CheckMeta, type CheckReport } from "@/lib/studio/checks"
 import { StudioRenderer } from "@/components/studio/render/document"
 import { ImageUploader, type StudioImageValue } from "@/components/studio/media/image-uploader"
+import { LibraryPicker } from "@/components/studio/media/library-picker"
 import { Modal } from "@/components/studio/ui/modal"
 import { TagInput } from "./tag-input"
 import { SlashMenu } from "./slash-menu"
@@ -64,6 +66,7 @@ import { clearSnapshot, readSnapshot, shouldOfferRecovery, snapshotKey, writeSna
 import type { BlockAction } from "@/lib/studio/blocks"
 import { automaticReadTime, resolveReadTime, MAX_OVERRIDE, MIN_OVERRIDE } from "@/lib/studio/read-time"
 import { useStudioChrome } from "@/components/studio/studio-shell"
+import { setMediaAssetDefaultsAction } from "@/app/actions/studio-media"
 import type { StudioConflictCopy } from "@/app/actions/studio-editor"
 
 type SaveState = "idle" | "saving" | "saved" | "error" | "offline"
@@ -230,6 +233,10 @@ export function StudioEditor(props: StudioEditorProps) {
     setImageDialogOpen(true)
   }, [])
   const [imageDialogOpen, setImageDialogOpen] = useState(false)
+  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [saveDefaults, setSaveDefaults] = useState(false)
+  // The library row id of the image being inserted, when it came from the library.
+  const [libraryAssetId, setLibraryAssetId] = useState<number | null>(null)
   const [slashAnchor, setSlashAnchor] = useState<{ top: number; left: number } | null>(null)
   const [embedDialogOpen, setEmbedDialogOpen] = useState(false)
   const [conflict, setConflict] = useState<StudioConflictCopy | null>(null)
@@ -867,6 +874,7 @@ export function StudioEditor(props: StudioEditorProps) {
             <Toolbar
               editor={editor}
               onInsertImage={() => setImageDialogOpen(true)}
+              onOpenLibrary={() => setLibraryOpen(true)}
               onInsertBlock={() => {
                 if (!editor) return
                 const coords = editor.view.coordsAtPos(editor.state.selection.$from.pos)
@@ -957,6 +965,28 @@ export function StudioEditor(props: StudioEditorProps) {
         </aside>
       </div>
 
+      <LibraryPicker
+        open={libraryOpen}
+        onClose={() => setLibraryOpen(false)}
+        onPick={(asset) => {
+          setLibraryOpen(false)
+          setInlineImage({
+            src: asset.url,
+            alt: asset.alt ?? "",
+            credit: asset.credit ?? "",
+            caption: "",
+            width: asset.width ?? undefined,
+            height: asset.height ?? undefined,
+            assetId: asset.publicId,
+            focalX: 50,
+            focalY: 50,
+          })
+          setSaveDefaults(false)
+          setLibraryAssetId(asset.id)
+          setImageDialogOpen(true)
+        }}
+      />
+
       <EmbedDialog
         open={embedDialogOpen}
         onClose={() => setEmbedDialogOpen(false)}
@@ -1006,8 +1036,17 @@ export function StudioEditor(props: StudioEditorProps) {
                     focalY: inlineImage.focalY ?? 50,
                   } as never)
                   .run()
+                if (saveDefaults && libraryAssetId) {
+                  void setMediaAssetDefaultsAction({
+                    id: libraryAssetId,
+                    alt: inlineImage.alt,
+                    credit: inlineImage.credit,
+                  })
+                }
                 setImageDialogOpen(false)
                 setInlineImage(null)
+                setSaveDefaults(false)
+                setLibraryAssetId(null)
               }}
               className="studio-tap rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50"
             >
@@ -1023,6 +1062,20 @@ export function StudioEditor(props: StudioEditorProps) {
           onChange={setInlineImage}
           compact
         />
+        {libraryAssetId ? (
+          <label className="mt-2 flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={saveDefaults}
+              onChange={(event) => setSaveDefaults(event.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5"
+            />
+            <span>
+              Save this alt text and credit as the default for this image. It is only a starting point for future
+              uses; articles already published keep the words they were published with.
+            </span>
+          </label>
+        ) : null}
         {inlineImage && (inlineImage.alt.trim().length < 10 || !inlineImage.credit.trim()) ? (
           <p className="mt-2 text-xs text-destructive">
             Alt text (10 characters or more) and a credit are required before an image can be inserted.
@@ -1292,10 +1345,12 @@ function Toolbar({
   editor,
   onInsertImage,
   onInsertBlock,
+  onOpenLibrary,
 }: {
   editor: Editor | null
   onInsertImage: () => void
   onInsertBlock: () => void
+  onOpenLibrary: () => void
 }) {
   if (!editor) return null
 
@@ -1339,6 +1394,7 @@ function Toolbar({
       }, editor.isActive("link"))}
       {button("Divider", Minus, () => editor.chain().focus().setHorizontalRule().run())}
       {button("Image", ImageIcon, onInsertImage)}
+      {button("Insert from library", FolderOpen, onOpenLibrary)}
       {button("Table", TableIcon, () => editor.chain().focus().insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run())}
       {button("Insert block", Slash, onInsertBlock)}
       {button("Callout", Info, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "info" }, content: [{ type: "paragraph" }] }).run())}

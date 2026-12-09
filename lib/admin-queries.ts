@@ -190,3 +190,14 @@ export async function updatePost(input: UpdatePostInput): Promise<Post> {
 export async function deletePost(id: number): Promise<void> {
   await sql`DELETE FROM posts WHERE id = ${id}`
 }
+
+/**
+ * The posts an editor can pick from, for a redirect target or a series link.
+ * Newest first, capped. Titles and slugs only: this feeds a <select>.
+ */
+export async function listPostChoices(limit = 200): Promise<{ id: number; slug: string; title: string }[]> {
+  const rows = (await sql`
+    SELECT id, slug, title FROM posts ORDER BY published_at DESC NULLS LAST LIMIT ${Math.min(Math.max(limit, 1), 500)}
+  `) as { id: number; slug: string; title: string }[]
+  return rows.map((row) => ({ id: Number(row.id), slug: String(row.slug), title: String(row.title) }))
+}
