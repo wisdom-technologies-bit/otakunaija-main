@@ -961,3 +961,131 @@
   white-space: nowrap;
   border: 0;
 }
+
+/* --------------------------------------------------- red pen slider --- */
+
+.aaa-ba {
+  margin: 0;
+}
+
+.aaa-ba__stage {
+  position: relative;
+  overflow: hidden;
+  border: 2px solid var(--ink);
+  background: var(--paper-card);
+}
+
+.aaa-ba__stage:has(.aaa-ba__range:focus-visible) {
+  outline: 3px solid var(--vermilion);
+  outline-offset: 3px;
+}
+
+.aaa-ba__img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.aaa-ba__reveal {
+  position: absolute;
+  inset: 0;
+}
+
+.aaa-ba__reveal .aaa-ba__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.aaa-ba__tag {
+  position: absolute;
+  top: 10px;
+  padding: 3px 8px 4px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
+.aaa-ba__tag--left {
+  left: 10px;
+}
+
+.aaa-ba__tag--right {
+  right: 10px;
+  background: var(--vermilion);
+}
+
+.aaa-ba__handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--vermilion);
+  transform: translateX(-1px);
+  pointer-events: none;
+}
+
+.aaa-ba__grip {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  background: var(--vermilion);
+  border: 2px solid var(--paper);
+  color: #fff;
+  box-shadow: 0 0 0 7px rgba(217, 56, 41, 0.18);
+}
+
+.aaa-ba__grip svg {
+  width: 16px;
+  height: 16px;
+}
+
+.aaa-ba__range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.aaa-ba__range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 46px;
+  height: 100%;
+}
+
+.aaa-ba__range::-moz-range-thumb {
+  width: 46px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+
+.aaa-ba__hint {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+  color: var(--ink-45);
+}
+
+.aaa-ba__hint .aaa-hand {
+  font-size: 18px;
+  color: var(--vermilion);
+}
