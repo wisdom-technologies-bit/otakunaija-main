@@ -323,13 +323,6 @@ export default function LearnHowToDrawAnimePage() {
   people here ask about—and the free two-lesson trial lets you test it yourself first.
 </p>
                   </div>
-
-                  <aside className="aaa-note" aria-label="Affiliate disclosure">
-  <span className="aaa-note__label">Affiliate note</span>
-  Sign up or buy through a link here and OtakuNaija gets{" "}
-  <strong>{AAA_FACTS.commissionRate}% of the sale</strong> at no extra cost to you. No reader
-  discount code yet—if they give us one later, we&apos;ll put it right here.
-</aside>
                 </div>
               </section>
 
