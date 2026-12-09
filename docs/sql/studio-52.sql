@@ -74,3 +74,20 @@ CREATE TABLE IF NOT EXISTS studio_link_checks (
 
 CREATE INDEX IF NOT EXISTS studio_link_checks_broken_idx
   ON studio_link_checks (ok, checked_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- 3.4  Slugs that moved, so a rename does not break every existing link.
+--      Chains are repaired on write (a -> b then b -> c leaves a -> c), and the
+--      reader follows at most three hops.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS studio_slug_redirects (
+  id         bigserial PRIMARY KEY,
+  from_slug  text NOT NULL UNIQUE,
+  to_slug    text NOT NULL,
+  post_id    bigint REFERENCES posts(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (from_slug <> to_slug)
+);
+
+CREATE INDEX IF NOT EXISTS studio_slug_redirects_target_idx
+  ON studio_slug_redirects (to_slug);

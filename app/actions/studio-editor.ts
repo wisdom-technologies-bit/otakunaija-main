@@ -38,6 +38,7 @@ import { newsletterConfig } from "@/lib/newsletter/config"
 import type { TrustLevel } from "@/lib/contributors/constants"
 import { markdownToDoc } from "@/lib/studio/serialize-markdown"
 import { docToMarkdown } from "@/lib/studio/serialize-markdown"
+import { recordSlugChange } from "@/lib/studio/slug-redirects"
 import { prepareStudio, parseDoc, type StudioPayload as Payload } from "@/lib/studio/prepare"
 import { hashContent } from "@/lib/studio/hash"
 import {
@@ -393,11 +394,19 @@ export async function publishAdminStudioDocAction(postId: number, payload: Paylo
     }
   }
 
+  // The slug before this save, so a rename can leave a redirect behind.
+  const before = (await sql`SELECT slug FROM posts WHERE id = ${postId}`) as { slug: string }[]
+
   let post
   try {
     post = await updatePost({ id: postId, ...postInputFromPrepared(prepared, prepared.doc) })
   } catch {
     return { ok: false, message: "That post could not be published. It may have been deleted." }
+  }
+
+  if (before[0]?.slug && before[0].slug !== post.slug) {
+    await recordSlugChange(post.id, before[0].slug, post.slug).catch(() => {})
+    revalidatePath(`/blog/${before[0].slug}`)
   }
 
   void enqueuePushEvent("post", post.id).catch(() => {})

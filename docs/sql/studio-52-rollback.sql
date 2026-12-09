@@ -16,4 +16,9 @@ DROP TABLE IF EXISTS studio_media_assets;
 DROP INDEX IF EXISTS studio_link_checks_broken_idx;
 DROP TABLE IF EXISTS studio_link_checks;
 
+-- 3.4 slug redirects. Dropping this makes old renamed URLs 404 again; the
+-- articles themselves are untouched.
+DROP INDEX IF EXISTS studio_slug_redirects_target_idx;
+DROP TABLE IF EXISTS studio_slug_redirects;
+
 COMMIT;
