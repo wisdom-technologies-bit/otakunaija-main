@@ -1,7 +1,7 @@
 import type { Metadata } from "next"
 import Image from "next/image"
 import Link from "next/link"
-import { notFound } from "next/navigation"
+import { notFound, permanentRedirect } from "next/navigation"
 import {
   ArrowLeft,
   Calendar,
@@ -20,6 +20,8 @@ import { ExpandableExcerpt } from "@/components/expandable-excerpt"
 import { CommentsSection } from "@/components/comments/CommentsSection"
 import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
 import { StudioRenderer, extractHeadings, type StudioDocument } from "@/components/studio/render/document"
+import { normalizeStoredDoc } from "@/lib/studio/normalize"
+import { resolveSlugRedirect } from "@/lib/studio/slug-redirects"
 import { ArticleToc } from "@/components/studio/render/article-toc"
 import { ReadingProgress } from "@/components/studio/render/reading-progress"
 import { ContributorMarkdown } from "@/components/contributors/contributor-markdown"
@@ -76,14 +78,19 @@ export async function generateMetadata({
 export default async function PostPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params
   const post = await getPostBySlug(slug)
-  if (!post) notFound()
+  if (!post) {
+    // A renamed article should not 404: the old slug knows where it went.
+    const moved = await resolveSlugRedirect(slug)
+    if (moved && moved.toSlug !== slug) permanentRedirect(`/blog/${moved.toSlug}`)
+    notFound()
+  }
 
   // One extra query ONLY for contributor posts. Existing posts cost nothing
   // extra and render through the original pipeline below.
   const isContributorPost = Boolean(post.contributor_id)
   // Studio articles carry canonical JSON; posts written before the studio have
   // content_json === null and keep the exact markdown path below.
-  const studioDoc = (post.content_json ?? null) as StudioDocument | null
+  const studioDoc = (post.content_json ? normalizeStoredDoc(post.content_json) : null) as StudioDocument | null
   const studioHeadings = studioDoc ? extractHeadings(studioDoc) : []
   const contributor = post.contributor_id ? await getContributorById(post.contributor_id) : null
   const authorUrl = contributor ? `https://otakunaija.name.ng/authors/${contributor.slug}` : "https://otakunaija.name.ng"

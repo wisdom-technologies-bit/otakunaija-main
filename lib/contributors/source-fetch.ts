@@ -1,71 +1,45 @@
 /**
  * Fetching a source page to check whether a submission is mostly a copy of it.
  *
- * SSRF protection, in order:
- *   - https or http only, no credentials in the URL
- *   - the host must not be a literal private/loopback/link-local address, and
- *     must not be localhost or a .local/.internal name
- *   - redirects are followed but the FINAL url is checked again
- *   - 3 second timeout, 200 KB cap
- *   - HTML is reduced to text before comparison
+ * The request goes through lib/net/safe-fetch.ts, which does the SSRF work:
+ *   - http or https only, ports 80 and 443 only, no credentials in the URL
+ *   - the host is resolved with `dns.promises.lookup(host, { all: true })`, and
+ *     ANY private or reserved answer refuses the request
+ *   - the socket is pinned to the checked address, so a DNS rebind between the
+ *     check and the connect cannot move it
+ *   - redirects are followed by hand, at most three, and every hop is checked
+ *     and resolved again
+ *   - 3 second timeout, 200 KB cap, no cookies and no caller headers
  *
- * What this does NOT do: resolve DNS and re-check the resolved address. A
- * hostname that resolves to a private IP (DNS rebinding) would get through. That
- * is documented as a known limitation; the fetch is a best-effort signal for an
- * editor, it never affects publishing, and the request is outbound only.
+ * This module adds the part that is about text: the content-type gate and the
+ * reduction of HTML to text before comparison. It is a best-effort signal for
+ * an editor, it never affects publishing, and the request is outbound only.
  */
+
+import {
+  isSafeFetchError,
+  parsePublicUrl,
+  safeFetch,
+  type DnsResolver,
+  type SafeFetchTransport,
+} from "@/lib/net/safe-fetch"
 
 export type SourceFetchResult =
   | { ok: true; text: string; finalUrl: string }
   | { ok: false; reason: "invalid_url" | "private_host" | "timeout" | "too_large" | "http_error" | "unsupported" }
 
-const MAX_BYTES = 200 * 1024
-const TIMEOUT_MS = 3_000
-
-function isPrivateHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
-  if (!host) return true
-  if (host === "localhost" || host.endsWith(".localhost")) return true
-  if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".home.arpa")) return true
-
-  // IPv4 literal
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])]
-    if (a === 0 || a === 10 || a === 127) return true
-    if (a === 169 && b === 254) return true
-    if (a === 172 && b >= 16 && b <= 31) return true
-    if (a === 192 && b === 168) return true
-    if (a === 100 && b >= 64 && b <= 127) return true
-    if (a >= 224) return true
-    return false
-  }
-
-  // IPv6 literal
-  if (host.includes(":")) {
-    if (host === "::1" || host === "::") return true
-    if (/^f[cd][0-9a-f]{2}:/.test(host)) return true
-    if (/^fe[89ab][0-9a-f]:/.test(host)) return true
-    if (host.startsWith("::ffff:")) return isPrivateHostname(host.slice(7))
-    return false
-  }
-
-  // A single-label host (no dot) is not a public site.
-  if (!host.includes(".")) return true
-  return false
+export type SourceFetchDeps = {
+  resolver?: DnsResolver
+  transport?: SafeFetchTransport
+  timeoutMs?: number
 }
 
+const MAX_BYTES = 200 * 1024
+const TIMEOUT_MS = 3_000
+const USER_AGENT = "OtakuNaijaContributorReview/1.0 (+https://otakunaija.name.ng/contributors)"
+
 export function isFetchableSourceUrl(rawUrl: string): boolean {
-  let url: URL
-  try {
-    url = new URL(rawUrl.trim())
-  } catch {
-    return false
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return false
-  if (url.username || url.password) return false
-  if (isPrivateHostname(url.hostname)) return false
-  return true
+  return parsePublicUrl(rawUrl) !== null
 }
 
 export function htmlToText(html: string): string {
@@ -85,33 +59,42 @@ export function htmlToText(html: string): string {
     .trim()
 }
 
-export async function fetchSourceText(
-  rawUrl: string,
-  deps: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
-): Promise<SourceFetchResult> {
-  if (!isFetchableSourceUrl(rawUrl)) return { ok: false, reason: "private_host" }
+function reasonFor(error: unknown): SourceFetchResult {
+  if (!isSafeFetchError(error)) return { ok: false, reason: "http_error" }
+  switch (error.code) {
+    case "too_large":
+      return { ok: false, reason: "too_large" }
+    case "timeout":
+      return { ok: false, reason: "timeout" }
+    case "invalid_url":
+    case "unsupported_protocol":
+    case "credentials":
+    case "bad_port":
+    case "private_host":
+      return { ok: false, reason: "private_host" }
+    default:
+      return { ok: false, reason: "http_error" }
+  }
+}
 
-  const fetchImpl = deps.fetchImpl ?? fetch
-  const timeoutMs = deps.timeoutMs ?? TIMEOUT_MS
+export async function fetchSourceText(rawUrl: string, deps: SourceFetchDeps = {}): Promise<SourceFetchResult> {
+  const url = parsePublicUrl(rawUrl)
+  if (!url) return { ok: false, reason: "private_host" }
 
-  let response: Response
+  let response: Awaited<ReturnType<typeof safeFetch>>
   try {
-    response = await fetchImpl(rawUrl, {
+    response = await safeFetch(url.toString(), {
       method: "GET",
-      redirect: "follow",
-      headers: {
-        "user-agent": "OtakuNaijaContributorReview/1.0 (+https://otakunaija.name.ng/contributors)",
-        accept: "text/html,text/plain;q=0.9",
-      },
-      signal: AbortSignal.timeout(timeoutMs),
+      maxBytes: MAX_BYTES,
+      maxRedirects: 3,
+      timeoutMs: deps.timeoutMs ?? TIMEOUT_MS,
+      headers: { "user-agent": USER_AGENT, accept: "text/html,text/plain;q=0.9" },
+      resolver: deps.resolver,
+      transport: deps.transport,
     })
   } catch (error) {
-    const name = error instanceof Error ? error.name : ""
-    return { ok: false, reason: name === "TimeoutError" || name === "AbortError" ? "timeout" : "http_error" }
+    return reasonFor(error)
   }
-
-  // Redirects: the final URL must still be a public host.
-  if (!isFetchableSourceUrl(response.url || rawUrl)) return { ok: false, reason: "private_host" }
 
   if (!response.ok) return { ok: false, reason: "http_error" }
 
@@ -120,29 +103,5 @@ export async function fetchSourceText(
     return { ok: false, reason: "unsupported" }
   }
 
-  const reader = response.body?.getReader()
-  if (!reader) {
-    const text = await response.text()
-    return text.length > MAX_BYTES
-      ? { ok: false, reason: "too_large" }
-      : { ok: true, text: htmlToText(text), finalUrl: response.url || rawUrl }
-  }
-
-  const chunks: Uint8Array[] = []
-  let total = 0
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value) {
-      total += value.byteLength
-      if (total > MAX_BYTES) {
-        await reader.cancel().catch(() => {})
-        return { ok: false, reason: "too_large" }
-      }
-      chunks.push(value)
-    }
-  }
-
-  const html = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString("utf8")
-  return { ok: true, text: htmlToText(html), finalUrl: response.url || rawUrl }
+  return { ok: true, text: htmlToText(response.body.toString("utf8")), finalUrl: response.url }
 }

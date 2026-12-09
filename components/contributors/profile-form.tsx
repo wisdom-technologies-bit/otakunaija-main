@@ -1,6 +1,7 @@
 "use client"
 
 import { useActionState, useRef, useState } from "react"
+import { prepareImage, uploadImage } from "@/lib/studio/media-client"
 import { useFormStatus } from "react-dom"
 import Image from "next/image"
 import { Loader2, Upload } from "lucide-react"
@@ -58,18 +59,13 @@ export function ProfileForm({
     setAvatarBusy(true)
     setAvatarError(null)
     try {
-      const body = new FormData()
-      body.set("file", file)
-      body.set("kind", "avatar")
-      const response = await fetch("/api/contributor/upload", { method: "POST", body })
-      const payload = (await response.json().catch(() => null)) as { ok?: boolean; url?: string; error?: string } | null
-      if (response.ok && payload?.ok && payload.url) {
-        setAvatarUrl(payload.url)
-      } else {
-        setAvatarError(payload?.error || "Upload failed.")
-      }
-    } catch {
-      setAvatarError("Upload failed. Check your connection.")
+      // Same pipeline as the studio: resize and strip EXIF on the device, then
+      // upload through the authenticated route. No URL is ever typed.
+      const prepared = await prepareImage(file)
+      const asset = await uploadImage({ file: prepared.file, kind: "avatar", role: "contributor" }).promise
+      setAvatarUrl(asset.url)
+    } catch (error) {
+      setAvatarError(error instanceof Error ? error.message : "Upload failed. Check your connection.")
     } finally {
       setAvatarBusy(false)
     }

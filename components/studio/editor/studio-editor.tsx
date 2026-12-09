@@ -16,7 +16,7 @@
  *    scrolls horizontally, the panes are tabs, nothing is hover-only
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { EditorContent, useEditor } from "@tiptap/react"
 import type { Editor } from "@tiptap/core"
 import {
@@ -41,13 +41,32 @@ import {
   ListChecks,
   PenLine,
   History,
+  Slash,
+  ListTree,
 } from "lucide-react"
 import { studioExtensions, emptyDoc, CALLOUT_KINDS, type StudioDoc } from "@/lib/studio/schema"
+import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { docToMarkdown } from "@/lib/studio/serialize-markdown"
 import { runChecks, type CheckMeta, type CheckReport } from "@/lib/studio/checks"
 import { StudioRenderer } from "@/components/studio/render/document"
+import { ImageUploader, type StudioImageValue } from "@/components/studio/media/image-uploader"
+import { Modal } from "@/components/studio/ui/modal"
+import { TagInput } from "./tag-input"
+import { SlashMenu } from "./slash-menu"
+import { ConflictDialog } from "./conflict-dialog"
+import { OutlinePanel } from "./outline-panel"
+import { collectExternalLinks } from "@/lib/studio/link-extract"
+import type { LinkResult } from "@/lib/studio/link-check"
+import { SocialPreview } from "./social-preview"
+import { cleanPastedHtml, importRemoteImage, planPaste } from "@/lib/studio/smart-paste"
+import { useTabLock } from "./use-tab-lock"
+import { clearSnapshot, readSnapshot, shouldOfferRecovery, snapshotKey, writeSnapshot, writeSnapshotSync } from "@/lib/studio/local-store"
+import type { BlockAction } from "@/lib/studio/blocks"
+import { automaticReadTime, resolveReadTime, MAX_OVERRIDE, MIN_OVERRIDE } from "@/lib/studio/read-time"
+import { useStudioChrome } from "@/components/studio/studio-shell"
+import type { StudioConflictCopy } from "@/app/actions/studio-editor"
 
-type SaveState = "idle" | "saving" | "saved" | "error"
+type SaveState = "idle" | "saving" | "saved" | "error" | "offline"
 
 export type StudioEditorProps = {
   /** draft id (contributor submission) or post id (admin). */
@@ -63,21 +82,63 @@ export type StudioEditorProps = {
     coverAlt: string
     coverCredit: string
     sources: { url: string; label: string }[]
+    /** Admin-only fields. Contributors never send these and the server ignores them. */
+    slug?: string
+    author?: string
+    readTime?: number | null
+    featured?: boolean
+    trending?: boolean
   }
   readOnly?: boolean
   categories: string[]
+  /**
+   * Extra controls for the Document panel, rendered with the live metadata so
+   * the admin panel's fields stay in sync with what the editor will save.
+   */
+  documentExtras?: (meta: StudioEditorMeta, setMeta: (next: StudioEditorMeta) => void) => ReactNode
+  /** Existing tags on the site, for autosuggest. */
+  tagSuggestions?: string[]
+  /**
+   * How far below the viewport top the editor's sticky bars sit. The admin area
+   * has its own sticky header, so the admin studio passes its height.
+   */
+  topOffsetClass?: string
   /** Server actions, passed in so the same component serves both roles. */
-  onSave: (payload: StudioEditorPayload) => Promise<{ ok: boolean; message: string; savedAt?: number; wordCount?: number }>
+  onSave: (
+    payload: StudioEditorPayload,
+    base: { version: number | null; hash: string | null },
+  ) => Promise<{
+    ok: boolean
+    message: string
+    savedAt?: number
+    wordCount?: number
+    locate?: number
+    version?: number
+    hash?: string
+    conflict?: StudioConflictCopy
+  }>
   onSubmit?: (
     payload: StudioEditorPayload,
-  ) => Promise<{ ok: boolean; message: string; failures?: string[]; wordCount?: number }>
+  ) => Promise<{ ok: boolean; message: string; failures?: string[]; wordCount?: number; locate?: number }>
   /** Version history: list, and restore one version into the draft. */
   onListRevisions?: (docJson: string) => Promise<{ ok: boolean; revisions: StudioRevisionSummary[]; message?: string }>
   onRestoreRevision?: (revisionId: string) => Promise<{ ok: boolean; message: string; docJson?: string }>
   /** Classic editor escape hatch, kept for one release. */
   classicHref: string
   submitLabel?: string
+  /** Who owns this draft, for the on-device snapshot key. */
+  storageOwner?: string | number | null
+  /**
+   * The row version at render time. Without it the first save after a page load
+   * carries no base version and cannot notice that another tab or device wrote
+   * in between, which is exactly the write the guard exists to catch.
+   */
+  initialVersion?: number | null
+  /** Admin posts: the stored document's fingerprint, for the same reason. */
+  initialHash?: string | null
 }
+
+export type StudioEditorMeta = StudioEditorProps["initialMeta"]
 
 export type StudioRevisionSummary = {
   id: string
@@ -110,32 +171,110 @@ export type StudioEditorPayload = {
   coverCredit: string
   sources: { url: string; label: string }[]
   contentMd: string
+  slug?: string
+  author?: string
+  readTime?: number | null
+  featured?: boolean
+  trending?: boolean
 }
 
-const AUTOSAVE_MS = 2000
-const LOCAL_KEY = "studio:recovery"
+/** Local snapshot debounce. Cheap, so it can be short. */
+const LOCAL_DEBOUNCE_MS = 300
+/** Server sync while the writer keeps typing. */
+const SERVER_SYNC_MS = 5000
 
 export function StudioEditor(props: StudioEditorProps) {
-  const { id, role, initialDoc, initialMeta, readOnly, categories, onSave, onSubmit, classicHref } = props
+  const { id, role, initialDoc, initialMeta, readOnly, categories, onSave, onSubmit, classicHref, initialVersion, initialHash } =
+    props
 
   const [meta, setMeta] = useState(initialMeta)
   const [saveState, setSaveState] = useState<SaveState>("idle")
   const [message, setMessage] = useState<string>("")
-  const [pane, setPane] = useState<"write" | "preview" | "checks" | "history">("write")
+  const [pane, setPane] = useState<"write" | "outline" | "preview" | "checks" | "history">("write")
   const [revisions, setRevisions] = useState<StudioRevisionSummary[] | null>(null)
   const [report, setReport] = useState<CheckReport | null>(null)
-  const [doc, setDoc] = useState<StudioDoc>(initialDoc ?? emptyDoc())
+  // Stored JSON is normalised on read: drafts saved before link `title` was
+  // allowed must submit without the writer rewriting them.
+  const [doc, setDoc] = useState<StudioDoc>(() => (normalizeStoredDoc(initialDoc) as StudioDoc) ?? emptyDoc())
   const [recovered, setRecovered] = useState<StudioDoc | null>(null)
+  const [recoveredMeta, setRecoveredMeta] = useState<StudioEditorMeta | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const chrome = useStudioChrome()
+  const [inlineImage, setInlineImage] = useState<StudioImageValue | null>(null)
+  const [pasteNotice, setPasteNotice] = useState<string>("")
+
+  /**
+   * A pasted image URL becomes an asset we host, then the ordinary image dialog
+   * opens on it: alt text and credit are still required before it can be
+   * inserted, so a paste never skips the accessibility gate.
+   */
+  const importPastedImage = useCallback(async (url: string) => {
+    setPasteNotice("Importing that image…")
+    const result = await importRemoteImage(url)
+    if (!result.ok) {
+      setPasteNotice(result.error)
+      return
+    }
+    setPasteNotice("")
+    setInlineImage({
+      src: result.asset.url,
+      alt: "",
+      credit: "",
+      caption: "",
+      width: result.asset.width,
+      height: result.asset.height,
+      assetId: result.asset.publicId,
+      focalX: 50,
+      focalY: 50,
+    })
+    setImageDialogOpen(true)
+  }, [])
+  const [imageDialogOpen, setImageDialogOpen] = useState(false)
+  const [slashAnchor, setSlashAnchor] = useState<{ top: number; left: number } | null>(null)
+  const [embedDialogOpen, setEmbedDialogOpen] = useState(false)
+  const [conflict, setConflict] = useState<StudioConflictCopy | null>(null)
+  const [offline, setOffline] = useState(false)
   const dirty = useRef(false)
   const timer = useRef<number | null>(null)
+  const localTimer = useRef<number | null>(null)
+  // Optimistic concurrency: the version (contributor) or document hash (admin)
+  // this tab last read. Every save builds on it, so a stale tab gets a 409.
+  const canvasRef = useRef<HTMLDivElement | null>(null)
+  const baseVersion = useRef<number | null>(initialVersion ?? null)
+  const baseHash = useRef<string | null>(initialHash ?? null)
+  const retryDelay = useRef(0)
+  // Two saves from THIS tab must not race: the second would carry the same base
+  // version as the first and get a 409 against its own sibling. Blur, the timer
+  // and the online event can all fire within a few hundred milliseconds.
+  const inFlight = useRef(false)
+  const key = snapshotKey(role, id, props.storageOwner ?? null)
+  const { blocked, takeover } = useTabLock(key, !readOnly)
 
   const editor = useEditor({
     extensions: studioExtensions,
-    content: (initialDoc ?? emptyDoc()) as never,
-    editable: !readOnly,
+    content: ((normalizeStoredDoc(initialDoc) as StudioDoc) ?? emptyDoc()) as never,
+    editable: !readOnly && !blocked,
     immediatelyRender: false,
     editorProps: {
+      // Word and Docs paste their own stylesheet with the text; reduce it to the
+      // structure the article schema knows before ProseMirror parses it.
+      transformPastedHTML: (html) => cleanPastedHtml(html),
+      handlePaste: (view, event) => {
+        const text = event.clipboardData?.getData("text/plain") ?? ""
+        if (!text) return false
+        const { from, to } = view.state.selection
+        const plan = planPaste(text, from !== to)
+        if (plan.kind === "link-selection") {
+          const href = plan.url
+          editor?.chain().focus().extendMarkRange("link").setLink({ href }).run()
+          return true
+        }
+        if (plan.kind === "import-image") {
+          void importPastedImage(plan.url)
+          return true
+        }
+        return false
+      },
       attributes: {
         class:
           "studio-prose prose-anime prose prose-invert max-w-none prose-sm md:prose-base focus:outline-none min-h-[50vh]",
@@ -147,8 +286,38 @@ export function StudioEditor(props: StudioEditorProps) {
       const json = instance.getJSON() as StudioDoc
       setDoc(json)
       scheduleSave(json)
+
+      // "/" at the start of an empty block opens the block palette. The slash
+      // itself is removed so the block is empty again when a block is chosen.
+      const { state } = instance
+      const { $from } = state.selection
+      if (
+        state.selection.empty &&
+        $from.parent.isTextblock &&
+        $from.parent.textContent === "/" &&
+        $from.parent.type.name !== "codeBlock"
+      ) {
+        const coords = instance.view.coordsAtPos($from.pos)
+        instance.chain().deleteRange({ from: $from.pos - 1, to: $from.pos }).run()
+        setSlashAnchor({ top: coords.bottom, left: coords.left })
+      }
     },
   })
+  /**
+   * Puts the caret back in the document after a dialog closes.
+   *
+   * Closing a native <dialog> over a contenteditable leaves Chromium routing
+   * keystrokes nowhere: `document.activeElement` is the editor, the editor looks
+   * focused, and every keystroke is dropped until focus moves through a real
+   * element. Focusing the canvas first and the editor in the next frame is what
+   * restores typing (verified in scripts/studio/autosave-check.mjs).
+   */
+  const refocusEditor = () => {
+    requestAnimationFrame(() => {
+      canvasRef.current?.focus()
+      requestAnimationFrame(() => editor?.commands.focus())
+    })
+  }
 
   const payload = useCallback(
     (current: StudioDoc): StudioEditorPayload => ({
@@ -162,6 +331,11 @@ export function StudioEditor(props: StudioEditorProps) {
       coverCredit: meta.coverCredit,
       sources: meta.sources,
       contentMd: docToMarkdown(current),
+      slug: meta.slug,
+      author: meta.author,
+      readTime: meta.readTime ?? null,
+      featured: meta.featured,
+      trending: meta.trending,
     }),
     [meta],
   )
@@ -169,45 +343,102 @@ export function StudioEditor(props: StudioEditorProps) {
   const save = useCallback(
     async (current: StudioDoc) => {
       if (readOnly) return
+      if (inFlight.current) return
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setOffline(true)
+        setSaveState("offline")
+        void writeSnapshot(key, { doc: current, meta, at: Date.now(), baseVersion: baseVersion.current })
+        return
+      }
       setSaveState("saving")
+      inFlight.current = true
       try {
-        const result = await onSave(payload(current))
+        const result = await onSave(payload(current), { version: baseVersion.current, hash: baseHash.current })
         if (result.ok) {
           setSaveState("saved")
           setMessage(result.savedAt ? `Saved ${new Date(result.savedAt).toLocaleTimeString()}` : "Saved")
           dirty.current = false
-          try {
-            window.localStorage.removeItem(`${LOCAL_KEY}:${role}:${id}`)
-          } catch {
-            /* private mode: nothing to clear */
-          }
+          retryDelay.current = 0
+          setOffline(false)
+          if (typeof result.version === "number") baseVersion.current = result.version
+          if (typeof result.hash === "string") baseHash.current = result.hash
+          void clearSnapshot(key)
+        } else if (result.conflict) {
+          // Never a silent overwrite: ask.
+          setConflict(result.conflict)
+          setSaveState("error")
+          setMessage(result.message)
+          void writeSnapshot(key, { doc: current, meta, at: Date.now(), baseVersion: baseVersion.current })
         } else {
           setSaveState("error")
           setMessage(result.message)
+          void writeSnapshot(key, { doc: current, meta, at: Date.now(), baseVersion: baseVersion.current })
+          if (result.locate !== undefined) {
+            setPane("write")
+            locateNode(editor, result.locate)
+          }
         }
       } catch {
-        setSaveState("error")
-        setMessage("Could not reach the server. Your words are kept on this device.")
-        try {
-          window.localStorage.setItem(
-            `${LOCAL_KEY}:${role}:${id}`,
-            JSON.stringify({ doc: current, at: Date.now() }),
-          )
-        } catch {
-          /* ignore */
-        }
+        // Offline, or the server fell over: the words are on this device and the
+        // next successful sync clears the snapshot.
+        setSaveState("offline")
+        setMessage("Offline: saved on this device")
+        void writeSnapshot(key, { doc: current, meta, at: Date.now(), baseVersion: baseVersion.current })
+        // Back off, so a dead network is not hammered every five seconds.
+        retryDelay.current = Math.min(retryDelay.current === 0 ? 2000 : retryDelay.current * 2, 30_000)
+      } finally {
+        inFlight.current = false
       }
     },
-    [id, onSave, payload, readOnly, role],
+    [editor, key, meta, onSave, payload, readOnly],
   )
 
   const scheduleSave = useCallback(
     (current: StudioDoc) => {
+      // Local first: a 300 ms snapshot costs nothing and survives a crash.
+      if (localTimer.current) window.clearTimeout(localTimer.current)
+      localTimer.current = window.setTimeout(() => {
+        void writeSnapshot(key, { doc: current, meta, at: Date.now(), baseVersion: baseVersion.current })
+      }, LOCAL_DEBOUNCE_MS)
       if (timer.current) window.clearTimeout(timer.current)
-      timer.current = window.setTimeout(() => void save(current), AUTOSAVE_MS)
+      timer.current = window.setTimeout(() => void save(current), SERVER_SYNC_MS)
     },
-    [save],
+    [key, meta, save],
   )
+
+  // The latest document, for effects that fire outside the editor's onUpdate.
+  const docRef = useRef(doc)
+  useEffect(() => {
+    docRef.current = doc
+  }, [doc])
+
+  // A metadata edit (title, tags, read time, cover, sources) is a change worth
+  // saving even if the writer never types another word. Keyed on the serialised
+  // metadata so a re-render with the same values does not save in a loop.
+  const metaSignature = JSON.stringify(meta)
+  const firstMeta = useRef(true)
+  useEffect(() => {
+    if (firstMeta.current) {
+      firstMeta.current = false
+      return
+    }
+    if (readOnly) return
+    scheduleSave(docRef.current)
+  }, [metaSignature, readOnly, scheduleSave])
+
+  // At 1280px the three-pane editor needs the width: collapse the sidebar to
+  // icons the first time the editor opens there. The writer can expand it again
+  // with the focus toggle, and that choice is remembered.
+  useEffect(() => {
+    if (!chrome || typeof window === "undefined") return
+    if (window.matchMedia("(min-width: 1280px)").matches && !chrome.focusMode) chrome.setFocusMode(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // A read-only tab is read-only for real: the contenteditable follows the lock.
+  useEffect(() => {
+    editor?.setEditable(!readOnly && !blocked)
+  }, [blocked, editor, readOnly])
 
   // Checks run on every pause in typing, not on every keystroke.
   useEffect(() => {
@@ -228,33 +459,98 @@ export function StudioEditor(props: StudioEditorProps) {
 
   // Offer a crashed session's words back instead of applying them silently.
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(`${LOCAL_KEY}:${role}:${id}`)
-      if (!raw) return
-      const parsed = JSON.parse(raw) as { doc?: StudioDoc; at?: number }
-      if (parsed?.doc) setRecovered(parsed.doc)
-    } catch {
-      /* ignore */
+    let cancelled = false
+    void (async () => {
+      const snapshot = await readSnapshot(key)
+      if (cancelled) return
+      if (shouldOfferRecovery(snapshot, null)) {
+        setRecovered((snapshot?.doc as StudioDoc) ?? null)
+        setRecoveredMeta((snapshot?.meta as typeof meta) ?? null)
+      }
+    })()
+    return () => {
+      cancelled = true
     }
-  }, [id, role])
+    // Only on mount for this draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
 
-  // Save on the way out, and warn before leaving with unsaved work.
+  // Sync while typing: every few seconds if anything changed. A stale tab that
+  // hears nothing also stops saving, because the other tab holds the draft.
+  useEffect(() => {
+    if (readOnly) return
+    const interval = window.setInterval(() => {
+      if (!dirty.current || blocked || !editor) return
+      void save(editor.getJSON() as StudioDoc)
+    }, SERVER_SYNC_MS)
+    return () => window.clearInterval(interval)
+  }, [blocked, editor, readOnly, save])
+
+  // Save on blur, when the tab is hidden, and on the way out.
   useEffect(() => {
     const flush = () => {
-      if (dirty.current && editor) void save(editor.getJSON() as StudioDoc)
+      if (!dirty.current || !editor) return
+      void save(editor.getJSON() as StudioDoc)
+    }
+    // pagehide cannot wait for a network round trip, so the snapshot is written
+    // synchronously there; the next open offers it back.
+    const flushSync = () => {
+      if (!dirty.current || !editor) return
+      const current = editor.getJSON() as StudioDoc
+      writeSnapshotSync(key, {
+        doc: current,
+        meta,
+        at: Date.now(),
+        baseVersion: baseVersion.current,
+      })
+      // A server action cannot be sent with keepalive, so the last save goes to
+      // the beacon route, which runs the same validation and version guard.
+      if (role === "contributor" && id > 0 && typeof navigator !== "undefined" && navigator.sendBeacon) {
+        try {
+          const body = JSON.stringify({ id, baseVersion: baseVersion.current, payload: payload(current) })
+          navigator.sendBeacon("/api/studio/draft-beacon", new Blob([body], { type: "application/json" }))
+        } catch {
+          /* the snapshot above is the fallback */
+        }
+      }
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        flushSync()
+        flush()
+      }
     }
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (!dirty.current) return
+      flushSync()
       event.preventDefault()
       event.returnValue = ""
     }
-    window.addEventListener("pagehide", flush)
-    window.addEventListener("beforeunload", beforeUnload)
-    return () => {
-      window.removeEventListener("pagehide", flush)
-      window.removeEventListener("beforeunload", beforeUnload)
+    const onOnline = () => {
+      setOffline(false)
+      retryDelay.current = 0
+      flush()
     }
-  }, [editor, save])
+    const onOffline = () => {
+      setOffline(true)
+      setSaveState("offline")
+      setMessage("Offline: saved on this device")
+    }
+    window.addEventListener("blur", flush)
+    document.addEventListener("visibilitychange", onVisibility)
+    window.addEventListener("pagehide", flushSync)
+    window.addEventListener("beforeunload", beforeUnload)
+    window.addEventListener("online", onOnline)
+    window.addEventListener("offline", onOffline)
+    return () => {
+      window.removeEventListener("blur", flush)
+      document.removeEventListener("visibilitychange", onVisibility)
+      window.removeEventListener("pagehide", flushSync)
+      window.removeEventListener("beforeunload", beforeUnload)
+      window.removeEventListener("online", onOnline)
+      window.removeEventListener("offline", onOffline)
+    }
+  }, [editor, id, key, meta, payload, role, save])
 
   const wordCount = useMemo(() => {
     const text = JSON.stringify(doc).replace(/"(type|attrs|text|marks|content|level|kind|label|provider|id|src|alt|credit|caption|items|url|index)":/g, " ")
@@ -268,8 +564,16 @@ export function StudioEditor(props: StudioEditorProps) {
     try {
       const result = await onSubmit(payload(editor.getJSON() as StudioDoc))
       setMessage(result.ok ? result.message : [result.message, ...(result.failures ?? [])].join(" · "))
-      if (result.ok) dirty.current = false
-      else setPane("checks")
+      if (result.ok) {
+        dirty.current = false
+      } else {
+        setPane("checks")
+        // Show the writer WHERE the problem is, not just that there is one.
+        if (result.locate !== undefined) {
+          setPane("write")
+          locateNode(editor, result.locate)
+        }
+      }
     } finally {
       setSubmitting(false)
     }
@@ -277,10 +581,94 @@ export function StudioEditor(props: StudioEditorProps) {
 
   const blocking = report?.blocking.length ?? 0
 
+  /** External links in the document, for the "check links" button. */
+  const externalLinks = useMemo(
+    () => collectExternalLinks(doc as never).map((link) => link.href),
+    [doc],
+  )
+
+  /**
+   * Executes a registry action. Every branch is a single ProseMirror
+   * transaction, so one undo puts the document back exactly as it was.
+   */
+  const runBlock = useCallback(
+    (action: BlockAction) => {
+      if (!editor) return
+      setSlashAnchor(null)
+      const chain = editor.chain().focus()
+      switch (action.type) {
+        case "paragraph":
+          chain.setParagraph().run()
+          break
+        case "heading":
+          chain.setNode("heading", { level: action.level }).run()
+          break
+        case "bulletList":
+          chain.toggleBulletList().run()
+          break
+        case "orderedList":
+          chain.toggleOrderedList().run()
+          break
+        case "blockquote":
+          chain.toggleBlockquote().run()
+          break
+        case "codeBlock":
+          chain.toggleCodeBlock().run()
+          break
+        case "divider":
+          chain.setHorizontalRule().run()
+          break
+        case "callout":
+          chain
+            .insertContent({ type: "callout", attrs: { kind: action.kind }, content: [{ type: "paragraph" }] })
+            .run()
+          break
+        case "spoiler":
+          chain
+            .insertContent({ type: "spoilerBlock", attrs: { label: action.label }, content: [{ type: "paragraph" }] })
+            .run()
+          break
+        case "table":
+          chain.insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run()
+          break
+        case "image":
+          setImageDialogOpen(true)
+          break
+        case "embed":
+          setEmbedDialogOpen(true)
+          break
+        case "citation": {
+          // The marker goes where the caret is; the list is created once at the
+          // end of the document if it is not there yet.
+          const current = editor.getJSON() as { content?: { type?: string }[] }
+          const existing = (current.content ?? []).filter((node) => node.type === "citation").length
+          let index = 1
+          editor.state.doc.descendants((node) => {
+            if (node.type.name === "citation") index += 1
+            return true
+          })
+          chain.insertContent({ type: "citation", attrs: { index: Math.max(index, existing + 1) } }).run()
+          const hasList = (editor.getJSON() as { content?: { type?: string }[] }).content?.some(
+            (node) => node.type === "citationsList",
+          )
+          if (!hasList) {
+            editor.chain().focus("end").insertContent({ type: "citationsList", attrs: { items: [] } }).run()
+          }
+          break
+        }
+        default:
+          break
+      }
+    },
+    [editor],
+  )
+
   return (
     <div className="flex min-h-dvh flex-col bg-background">
       {/* top bar */}
-      <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur">
+      <header
+        className={`sticky ${props.topOffsetClass ?? "top-0"} z-40 border-b border-border bg-background/95 backdrop-blur`}
+      >
         <div className="flex items-center gap-2 px-3 py-2">
           <a href={role === "admin" ? "/admin/posts" : "/contributor"} className="studio-tap text-sm text-muted-foreground">
             ← Back
@@ -292,6 +680,18 @@ export function StudioEditor(props: StudioEditorProps) {
                 ? message || "Not saved"
                 : message || (saveState === "saved" ? "Saved" : "")}
           </span>
+          {chrome ? (
+            <button
+              type="button"
+              onClick={() => chrome.setFocusMode(!chrome.focusMode)}
+              aria-pressed={chrome.focusMode}
+              aria-label={chrome.focusMode ? "Leave focus mode" : "Focus mode: collapse the sidebar"}
+              title={chrome.focusMode ? "Leave focus mode" : "Focus mode"}
+              className="studio-tap rounded border border-border px-2 py-1 text-xs"
+            >
+              {chrome.focusMode ? "Focus on" : "Focus"}
+            </button>
+          ) : null}
           <a href={classicHref} className="studio-tap rounded border border-border px-2 py-1 text-xs">
             Classic editor
           </a>
@@ -307,10 +707,13 @@ export function StudioEditor(props: StudioEditorProps) {
           ) : null}
         </div>
 
+        {slashAnchor ? <SlashMenu anchor={slashAnchor} onPick={runBlock} onClose={() => setSlashAnchor(null)} /> : null}
+
         <div className="flex gap-1 overflow-x-auto px-2 pb-1" role="tablist" aria-label="Editor panes">
           {(
             [
               ["write", "Write", PenLine],
+              ["outline", "Outline", ListTree],
               ["preview", "Preview", Eye],
               ["checks", blocking > 0 ? `Checks (${blocking})` : "Checks", ListChecks],
               ["history", "History", History],
@@ -329,9 +732,75 @@ export function StudioEditor(props: StudioEditorProps) {
               <Icon className="h-3.5 w-3.5" aria-hidden="true" /> {label}
             </button>
           ))}
-          <span className="ml-auto shrink-0 self-center pr-2 text-[11px] text-muted-foreground">{wordCount} words</span>
+          {offline ? (
+            <span className="ml-auto shrink-0 self-center pr-2 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+              Offline: saved on this device
+            </span>
+          ) : null}
+          <span className={`${offline ? "" : "ml-auto"} shrink-0 self-center pr-2 text-[11px] text-muted-foreground`}>
+            {wordCount} words
+          </span>
         </div>
       </header>
+
+      {blocked ? (
+        <div className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+          <span>This draft is open in another tab. It is read-only here so the two cannot overwrite each other.</span>
+          <button
+            type="button"
+            onClick={takeover}
+            className="studio-tap rounded bg-amber-500 px-2 py-1 font-semibold text-white"
+          >
+            Open here instead
+          </button>
+        </div>
+      ) : null}
+
+      <ConflictDialog
+        open={conflict !== null}
+        mine={docToMarkdown(doc)}
+        theirs={conflict}
+        onKeepMine={() => {
+          // Build the next save on the server's version, so this write is
+          // accepted and the other copy is deliberately replaced.
+          if (conflict) baseVersion.current = conflict.version
+          setConflict(null)
+          dirty.current = true
+          void save(docRef.current)
+          refocusEditor()
+        }}
+        onTakeTheirs={() => {
+          if (conflict) {
+            const adopted = conflict.docJson ? (JSON.parse(conflict.docJson) as StudioDoc) : null
+            if (adopted) {
+              editor?.commands.setContent(adopted as never)
+              setDoc(adopted)
+            }
+            setMeta((current) => ({ ...current, ...conflict.meta }))
+            baseVersion.current = conflict.version
+            baseHash.current = null
+            dirty.current = false
+            setSaveState("saved")
+            setMessage("Took the server copy")
+            void clearSnapshot(key)
+          }
+          setConflict(null)
+          refocusEditor()
+        }}
+        onClose={() => {
+          setConflict(null)
+          refocusEditor()
+        }}
+      />
+
+      {pasteNotice ? (
+        <div className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-xs">
+          <span>{pasteNotice}</span>
+          <button type="button" onClick={() => setPasteNotice("")} className="studio-tap rounded border border-border px-2 py-1">
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       {recovered ? (
         <div className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-orange-500/40 bg-orange-500/10 px-3 py-2 text-xs">
@@ -341,7 +810,11 @@ export function StudioEditor(props: StudioEditorProps) {
             className="studio-tap rounded bg-orange-500 px-2 py-1 font-semibold text-white"
             onClick={() => {
               editor?.commands.setContent(recovered as never)
+              if (recoveredMeta) setMeta((current) => ({ ...current, ...recoveredMeta }))
+              dirty.current = true
               setRecovered(null)
+              setRecoveredMeta(null)
+              void clearSnapshot(key)
             }}
           >
             Restore
@@ -350,12 +823,9 @@ export function StudioEditor(props: StudioEditorProps) {
             type="button"
             className="studio-tap rounded border border-border px-2 py-1"
             onClick={() => {
-              try {
-                window.localStorage.removeItem(`${LOCAL_KEY}:${role}:${id}`)
-              } catch {
-                /* ignore */
-              }
+              void clearSnapshot(key)
               setRecovered(null)
+              setRecoveredMeta(null)
             }}
           >
             Discard
@@ -363,60 +833,200 @@ export function StudioEditor(props: StudioEditorProps) {
         </div>
       ) : null}
 
-      <div className="flex-1 px-3 pb-24 pt-3">
-        {pane === "write" ? (
+      {/*
+        One editor, three columns. The editor is always mounted (hidden with CSS
+        when another pane is showing), so switching to Preview or Checks never
+        re-initialises ProseMirror, never loses the caret and never interrupts
+        autosave. On a phone the same markup collapses to one pane at a time.
+      */}
+      <div
+        ref={canvasRef}
+        tabIndex={-1}
+        className="flex-1 px-3 pb-24 pt-3 outline-none xl:grid xl:grid-cols-[15rem_minmax(0,1fr)_24rem] xl:items-start xl:gap-4"
+        aria-label="Document"
+      >
+        <aside
+          className={`${pane === "outline" ? "block" : "hidden"} xl:sticky xl:top-28 xl:block xl:max-h-[72vh] xl:overflow-y-auto xl:border-r xl:border-border xl:pr-2`}
+          aria-label="Outline"
+        >
+          <OutlinePanel doc={doc} editor={editor} readOnly={readOnly} onReveal={() => setPane("write")} />
+        </aside>
+
+        <div className={`min-w-0 ${pane === "write" ? "block" : "hidden"} xl:block`}>
           <>
-            <MetaFields meta={meta} setMeta={setMeta} categories={categories} readOnly={readOnly} />
-            <Toolbar editor={editor} />
+            <MetaFields
+              meta={meta}
+              setMeta={setMeta}
+              categories={categories}
+              readOnly={readOnly}
+              role={role}
+              extras={props.documentExtras?.(meta, setMeta)}
+              tagSuggestions={props.tagSuggestions ?? []}
+              wordCount={wordCount}
+            />
+            <Toolbar
+              editor={editor}
+              onInsertImage={() => setImageDialogOpen(true)}
+              onInsertBlock={() => {
+                if (!editor) return
+                const coords = editor.view.coordsAtPos(editor.state.selection.$from.pos)
+                setSlashAnchor({ top: coords.bottom, left: coords.left })
+              }}
+            />
             <EditorContent editor={editor} />
           </>
-        ) : null}
+        </div>
 
-        {pane === "preview" ? (
-          <article className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
-            <h1 className="text-2xl font-bold">{meta.title || "Untitled"}</h1>
-            <StudioRenderer doc={doc as never} />
-          </article>
-        ) : null}
+        <aside
+          className={`${pane === "preview" || pane === "checks" || pane === "history" ? "block" : "hidden"} xl:sticky xl:top-28 xl:block xl:max-h-[78vh] xl:overflow-y-auto xl:border-l xl:border-border xl:pl-4`}
+          aria-label="Preview and checks"
+        >
+          {pane === "checks" ? (
+            <ChecksPanel
+              report={report}
+              role={role}
+              onLocate={(locate) => locateNode(editor, locate)}
+              links={externalLinks}
+            />
+          ) : null}
 
-        {pane === "checks" ? <ChecksPanel report={report} role={role} onLocate={(locate) => locateNode(editor, locate)} /> : null}
-
-        {pane === "history" ? (
-          <HistoryPanel
-            revisions={revisions}
-            onOpen={async () => {
-              if (!props.onListRevisions) {
-                setRevisions([])
-                return
-              }
-              try {
-                const result = await props.onListRevisions(JSON.stringify(editor?.getJSON() ?? doc))
-                setRevisions(result.revisions)
-                if (!result.ok && result.message) setMessage(result.message)
-              } catch {
-                // A failed history read must not look like an empty history.
-                setRevisions([])
-                setMessage("The version history could not be loaded.")
-              }
-            }}
-            onRestore={
-              props.onRestoreRevision
-                ? async (revisionId) => {
-                    const restore = props.onRestoreRevision
-                    if (!restore) return
-                    const result = await restore(revisionId)
-                    setMessage(result.message)
-                    if (result.ok && result.docJson) {
-                      editor?.commands.setContent(JSON.parse(result.docJson) as never)
-                      setRevisions(null)
-                      setPane("write")
+          {pane === "history" ? (
+            <HistoryPanel
+              revisions={revisions}
+              onOpen={async () => {
+                if (!props.onListRevisions) {
+                  setRevisions([])
+                  return
+                }
+                try {
+                  const result = await props.onListRevisions(JSON.stringify(editor?.getJSON() ?? doc))
+                  setRevisions(result.revisions)
+                  if (!result.ok && result.message) setMessage(result.message)
+                } catch {
+                  // A failed history read must not look like an empty history.
+                  setRevisions([])
+                  setMessage("The version history could not be loaded.")
+                }
+              }}
+              onRestore={
+                props.onRestoreRevision
+                  ? async (revisionId) => {
+                      const restore = props.onRestoreRevision
+                      if (!restore) return
+                      const result = await restore(revisionId)
+                      setMessage(result.message)
+                      if (result.ok && result.docJson) {
+                        editor?.commands.setContent(JSON.parse(result.docJson) as never)
+                        setRevisions(null)
+                        setPane("write")
+                      }
                     }
-                  }
-                : undefined
-            }
-          />
-        ) : null}
+                  : undefined
+              }
+            />
+          ) : null}
+
+          {pane === "checks" || pane === "history" ? null : (
+            <article className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
+              <h1 className="text-2xl font-bold">{meta.title || "Untitled"}</h1>
+              <p className="mt-1 text-sm opacity-70">{meta.excerpt}</p>
+              <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs opacity-60">
+                <span>{resolveReadTime(wordCount, meta.readTime)} min read</span>
+                {meta.tags.map((tag) => (
+                  <span key={tag} className="rounded-full bg-primary/15 px-2 py-0.5 text-[11px] text-primary">
+                    #{tag}
+                  </span>
+                ))}
+              </p>
+              <StudioRenderer doc={doc as never} />
+            </article>
+          )}
+
+          {pane === "checks" || pane === "history" ? null : (
+            <div className="mt-8 border-t border-border pt-4">
+              <SocialPreview
+                title={meta.title}
+                excerpt={meta.excerpt}
+                slug={meta.slug ?? ""}
+                coverImage={meta.coverImage}
+              />
+            </div>
+          )}
+        </aside>
       </div>
+
+      <EmbedDialog
+        open={embedDialogOpen}
+        onClose={() => setEmbedDialogOpen(false)}
+        onInsert={(provider, id) => {
+          editor?.chain().focus().insertContent({ type: "embed", attrs: { provider, id } }).run()
+          setEmbedDialogOpen(false)
+        }}
+      />
+
+      <Modal
+        open={imageDialogOpen}
+        onClose={() => {
+          setImageDialogOpen(false)
+          setInlineImage(null)
+        }}
+        title="Add an image"
+        description="It is uploaded to OtakuNaija and resized on your device first."
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setImageDialogOpen(false)
+                setInlineImage(null)
+              }}
+              className="studio-tap rounded-md border border-border px-3 py-2 text-sm font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!inlineImage || inlineImage.alt.trim().length < 10 || !inlineImage.credit.trim()}
+              onClick={() => {
+                if (!inlineImage) return
+                editor
+                  ?.chain()
+                  .focus()
+                  .setImage({
+                    src: inlineImage.src,
+                    alt: inlineImage.alt,
+                    credit: inlineImage.credit,
+                    caption: inlineImage.caption ?? "",
+                    width: inlineImage.width ?? null,
+                    height: inlineImage.height ?? null,
+                    assetId: inlineImage.assetId ?? null,
+                    focalX: inlineImage.focalX ?? 50,
+                    focalY: inlineImage.focalY ?? 50,
+                  } as never)
+                  .run()
+                setImageDialogOpen(false)
+                setInlineImage(null)
+              }}
+              className="studio-tap rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+            >
+              Insert image
+            </button>
+          </>
+        }
+      >
+        <ImageUploader
+          role={role}
+          kind="inline"
+          value={inlineImage}
+          onChange={setInlineImage}
+          compact
+        />
+        {inlineImage && (inlineImage.alt.trim().length < 10 || !inlineImage.credit.trim()) ? (
+          <p className="mt-2 text-xs text-destructive">
+            Alt text (10 characters or more) and a credit are required before an image can be inserted.
+          </p>
+        ) : null}
+      </Modal>
     </div>
   )
 }
@@ -428,7 +1038,12 @@ function locateNode(editor: Editor | null, locate: number | undefined) {
     if (index === locate) {
       editor.commands.setTextSelection(offset + 1)
       const dom = editor.view.nodeDOM(offset)
-      if (dom instanceof HTMLElement) dom.scrollIntoView({ block: "center", behavior: "smooth" })
+      if (dom instanceof HTMLElement) {
+        dom.scrollIntoView({ block: "center", behavior: "smooth" })
+        // A visible flash, so "locate" is not a silent scroll.
+        dom.classList.add("studio-locate-flash")
+        window.setTimeout(() => dom.classList.remove("studio-locate-flash"), 1600)
+      }
     }
     index += 1
   })
@@ -439,12 +1054,28 @@ function MetaFields({
   setMeta,
   categories,
   readOnly,
+  role,
+  extras,
+  tagSuggestions,
+  wordCount,
 }: {
   meta: StudioEditorProps["initialMeta"]
   setMeta: (next: StudioEditorProps["initialMeta"]) => void
   categories: string[]
   readOnly?: boolean
+  role: "contributor" | "admin"
+  extras?: ReactNode
+  tagSuggestions: string[]
+  wordCount: number
 }) {
+  // Read time: automatic unless the writer turns the override on. The automatic
+  // number is live (words / 200) so they can see it change as they type.
+  const autoMinutes = automaticReadTime(wordCount)
+  const [overrideOn, setOverrideOn] = useState(meta.readTime != null)
+  useEffect(() => {
+    if (meta.readTime != null && !overrideOn) setOverrideOn(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meta.readTime])
   return (
     <div className="mb-3 space-y-2">
       <label className="block">
@@ -483,36 +1114,93 @@ function MetaFields({
             </option>
           ))}
         </select>
-        <input
-          value={meta.coverImage}
-          onChange={(event) => setMeta({ ...meta, coverImage: event.target.value })}
-          readOnly={readOnly}
-          placeholder="Cover image URL"
-          aria-label="Cover image URL"
-          className="min-w-0 flex-1 rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm"
-        />
-        <input
-          value={meta.coverAlt}
-          onChange={(event) => setMeta({ ...meta, coverAlt: event.target.value })}
-          readOnly={readOnly}
-          placeholder="Cover alt text"
-          aria-label="Cover alt text"
-          className="w-40 rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm"
-        />
-        <input
-          value={meta.coverCredit}
-          onChange={(event) => setMeta({ ...meta, coverCredit: event.target.value })}
-          readOnly={readOnly}
-          placeholder="Cover credit"
-          aria-label="Cover credit"
-          className="w-40 rounded-md border border-border bg-card/40 px-2 py-1.5 text-sm"
-        />
+        {role === "contributor" ? (
+          <>
+            <TagInput
+              value={meta.tags}
+              onChange={(tags) => setMeta({ ...meta, tags })}
+              suggestions={tagSuggestions}
+              disabled={readOnly}
+              hint="Up to 5. Readers browse by tag."
+            />
+            <div className="rounded-md border border-border bg-card/40 px-2 py-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium">Read time</span>
+                <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={overrideOn}
+                    disabled={readOnly}
+                    onChange={(event) => {
+                      setOverrideOn(event.target.checked)
+                      setMeta({ ...meta, readTime: event.target.checked ? autoMinutes : null })
+                    }}
+                    className="h-3.5 w-3.5 rounded border-border accent-primary"
+                  />
+                  Set manually
+                </label>
+              </div>
+              {overrideOn ? (
+                <div className="mt-1 flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={MIN_OVERRIDE}
+                    max={MAX_OVERRIDE}
+                    value={meta.readTime ?? autoMinutes}
+                    disabled={readOnly}
+                    aria-label="Read time in minutes"
+                    onChange={(event) => {
+                      const value = Number(event.target.value)
+                      setMeta({ ...meta, readTime: Number.isFinite(value) ? value : null })
+                    }}
+                    className="w-16 rounded-md border border-border bg-background px-2 py-1 text-sm"
+                  />
+                  <span className="text-[11px] text-muted-foreground">
+                    minutes (1-{MAX_OVERRIDE}). Automatic would be {autoMinutes}.
+                  </span>
+                </div>
+              ) : (
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  {autoMinutes} min, calculated from {wordCount.toLocaleString()} words at 200 wpm.
+                </p>
+              )}
+            </div>
+          </>
+        ) : null}
       </div>
+      <ImageUploader
+        role={role}
+        kind="cover"
+        label="Cover image"
+        disabled={readOnly}
+        value={
+          meta.coverImage
+            ? { src: meta.coverImage, alt: meta.coverAlt, credit: meta.coverCredit }
+            : null
+        }
+        onChange={(next) =>
+          setMeta({
+            ...meta,
+            coverImage: next?.src ?? "",
+            coverAlt: next?.alt ?? "",
+            coverCredit: next?.credit ?? "",
+          })
+        }
+      />
+      {extras}
     </div>
   )
 }
 
-function Toolbar({ editor }: { editor: Editor | null }) {
+function Toolbar({
+  editor,
+  onInsertImage,
+  onInsertBlock,
+}: {
+  editor: Editor | null
+  onInsertImage: () => void
+  onInsertBlock: () => void
+}) {
   if (!editor) return null
 
   const button = (
@@ -554,14 +1242,9 @@ function Toolbar({ editor }: { editor: Editor | null }) {
         editor.chain().focus().extendMarkRange("link").setLink({ href }).run()
       }, editor.isActive("link"))}
       {button("Divider", Minus, () => editor.chain().focus().setHorizontalRule().run())}
-      {button("Image", ImageIcon, () => {
-        const src = window.prompt("Image URL (Cloudinary or our CDN)")
-        if (!src) return
-        const alt = window.prompt("Alt text (required)") ?? ""
-        const credit = window.prompt("Credit (required)") ?? ""
-        editor.chain().focus().setImage({ src, alt, credit } as never).run()
-      })}
+      {button("Image", ImageIcon, onInsertImage)}
       {button("Table", TableIcon, () => editor.chain().focus().insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run())}
+      {button("Insert block", Slash, onInsertBlock)}
       {button("Callout", Info, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "info" }, content: [{ type: "paragraph" }] }).run())}
       {button("Warning callout", AlertTriangle, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "warning" }, content: [{ type: "paragraph" }] }).run())}
       {button("Tip callout", Lightbulb, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "tip" }, content: [{ type: "paragraph" }] }).run())}
@@ -579,11 +1262,33 @@ function ChecksPanel({
   report,
   role,
   onLocate,
+  links,
 }: {
   report: CheckReport | null
   role: "contributor" | "admin"
   onLocate: (locate?: number) => void
+  links: string[]
 }) {
+  const [linkResults, setLinkResults] = useState<LinkResult[] | null>(null)
+  const [linkState, setLinkState] = useState<"idle" | "running" | "error">("idle")
+
+  const checkLinks = async () => {
+    setLinkState("running")
+    try {
+      const response = await fetch("/api/studio/link-check", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ urls: links }),
+      })
+      if (!response.ok) throw new Error("failed")
+      const body = (await response.json()) as { results?: LinkResult[] }
+      setLinkResults(body.results ?? [])
+      setLinkState("idle")
+    } catch {
+      setLinkState("error")
+    }
+  }
+
   if (!report) return <p className="text-sm text-muted-foreground">Running the checks…</p>
 
   const groups: { severity: "block" | "warn" | "info"; title: string }[] = [
@@ -629,6 +1334,39 @@ function ChecksPanel({
           </section>
         )
       })}
+
+      <section>
+        <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Links</h3>
+        {links.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No outside links to check yet.</p>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={checkLinks}
+              disabled={linkState === "running"}
+              className="studio-tap rounded-md border border-border px-2.5 py-1.5 text-sm disabled:opacity-60"
+            >
+              {linkState === "running" ? "Checking…" : `Check ${links.length} link${links.length === 1 ? "" : "s"}`}
+            </button>
+            {linkState === "error" ? (
+              <p className="mt-2 text-sm text-muted-foreground">The check could not run. Try again in a moment.</p>
+            ) : null}
+            {linkResults ? (
+              <ul className="mt-2 space-y-1.5">
+                {linkResults.map((result) => (
+                  <li key={result.href} className="text-sm">
+                    <span className={result.ok ? "text-muted-foreground" : "font-medium text-red-600"}>
+                      {result.ok ? `OK (${result.status})` : (result.reason ?? `Broken (${result.status})`)}
+                    </span>{" "}
+                    <span className="break-all opacity-80">{result.href}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        )}
+      </section>
     </div>
   )
 }
@@ -729,4 +1467,89 @@ function labelFor(reason: string): string {
     restore: "Restored",
   }
   return labels[reason] ?? reason
+}
+
+/**
+ * Embed: a provider and an id, never a URL.
+ *
+ * The renderer builds the iframe itself from the allow list, so a pasted URL
+ * cannot become arbitrary third-party script on the article page.
+ */
+function EmbedDialog({
+  open,
+  onClose,
+  onInsert,
+}: {
+  open: boolean
+  onClose: () => void
+  onInsert: (provider: "youtube" | "x", id: string) => void
+}) {
+  const [provider, setProvider] = useState<"youtube" | "x">("youtube")
+  const [id, setId] = useState("")
+
+  // A pasted URL is reduced to its id: writers copy links, not ids.
+  const cleanId = (() => {
+    const raw = id.trim()
+    if (!raw) return ""
+    if (provider === "youtube") {
+      const match = raw.match(/(?:youtu\.be\/|v=|embed\/)([\w-]{6,})/)
+      return match ? match[1] : raw.replace(/[^\w-]/g, "")
+    }
+    const match = raw.match(/status\/(\d+)/)
+    return match ? match[1] : raw.replace(/[^\d]/g, "")
+  })()
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Embed a video or post"
+      description="Only YouTube and X are allowed. The player loads when the reader taps it."
+      size="sm"
+      footer={
+        <>
+          <button type="button" onClick={onClose} className="studio-tap rounded-md border border-border px-3 py-1.5 text-sm">
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={!cleanId}
+            onClick={() => {
+              onInsert(provider, cleanId)
+              setId("")
+            }}
+            className="studio-tap rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+          >
+            Insert
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <label className="block">
+          <span className="text-xs font-medium">Provider</span>
+          <select
+            value={provider}
+            onChange={(event) => setProvider(event.target.value as "youtube" | "x")}
+            className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+          >
+            <option value="youtube">YouTube</option>
+            <option value="x">X (Twitter)</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="text-xs font-medium">{provider === "youtube" ? "Video link or id" : "Post link or id"}</span>
+          <input
+            value={id}
+            onChange={(event) => setId(event.target.value)}
+            placeholder={provider === "youtube" ? "https://youtu.be/…" : "https://x.com/…/status/…"}
+            className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+          />
+          <span className="mt-1 block text-[11px] text-muted-foreground">
+            {cleanId ? `Will embed: ${cleanId}` : "Paste the link and the id is picked out for you."}
+          </span>
+        </label>
+      </div>
+    </Modal>
+  )
 }

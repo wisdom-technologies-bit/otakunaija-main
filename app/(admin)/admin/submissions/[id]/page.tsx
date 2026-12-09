@@ -9,6 +9,12 @@ import { SubmissionReviewActions } from "@/components/admin/submission-review"
 import { ContributorMarkdown } from "@/components/contributors/contributor-markdown"
 import { BLOG_CATEGORIES } from "@/lib/posts"
 import { TRUST_LEVEL_LABELS, type TrustLevel } from "@/lib/contributors/constants"
+import { resolveReadTime } from "@/lib/studio/read-time"
+import { runChecks } from "@/lib/studio/checks"
+import { markdownToDoc } from "@/lib/studio/serialize-markdown"
+import { normalizeStoredDoc } from "@/lib/studio/normalize"
+import { slugifyTitle } from "@/lib/news/slug"
+import { SocialPreview } from "@/components/studio/editor/social-preview"
 import { diffLines, diffSummary } from "@/lib/contributors/diff"
 import { formatDate } from "@/lib/posts"
 import { cn } from "@/lib/utils"
@@ -29,8 +35,29 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
   const events = await listSubmissionEvents(submission.id)
   const similarity = submission.similarity
   const canReview = submission.status === "submitted" || submission.status === "changes_requested"
+  const readMinutes = resolveReadTime(submission.word_count, submission.read_time_override ?? null)
   const diff = livePost ? diffLines(livePost.content, submission.content_md) : null
   const summary = diff ? diffSummary(diff) : null
+
+  /*
+   * The same rules the editor ran, run again on the server. A reviewer should
+   * see what the contributor saw, but recomputed: the client's report is not
+   * trusted, and a submission can arrive from an older build.
+   */
+  const doc = submission.content_json
+    ? normalizeStoredDoc(submission.content_json)
+    : markdownToDoc(submission.content_md ?? "")
+  const report = runChecks(doc as never, {
+    title: submission.title ?? "",
+    excerpt: submission.excerpt ?? "",
+    category: submission.category ?? "",
+    tags: submission.tags ?? [],
+    coverImage: submission.cover_image ?? "",
+    coverAlt: "",
+    coverCredit: submission.cover_credit ?? "",
+    sources: submission.sources ?? [],
+    role: "admin",
+  })
 
   return (
     <div className="space-y-6">
@@ -41,9 +68,22 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
           </p>
           <h1 className="mt-1 font-display text-2xl font-bold md:text-3xl">{submission.title || "Untitled"}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {submission.word_count} words · {submission.category ?? "no category"} ·{" "}
+            {submission.word_count} words · {readMinutes} min read
+            {submission.read_time_override ? " (set by the writer)" : ""} ·{" "}
+            {submission.category ?? "no category"} ·{" "}
             {submission.submitted_at ? `submitted ${formatDate(submission.submitted_at)}` : "not submitted"}
           </p>
+          {(submission.tags ?? []).length > 0 ? (
+            <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Tags">
+              {(submission.tags ?? []).map((tag) => (
+                <li key={tag} className="rounded-full bg-primary/12 px-2 py-0.5 text-[11px] font-medium text-primary">
+                  #{tag}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-[11px] text-amber-600 dark:text-amber-400">No tags</p>
+          )}
         </div>
         <Link href="/admin/submissions" className="text-xs font-medium text-primary underline underline-offset-2">
           Back to the queue
@@ -65,10 +105,53 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
               <p className="text-sm text-muted-foreground">{submission.cover_credit ? `Cover: ${submission.cover_credit}` : "No cover credit"}</p>
               <h3 className="mt-4 font-display text-xl font-bold">{submission.title}</h3>
               <p className="mt-1 text-sm text-muted-foreground">{submission.excerpt}</p>
+              <p className="mt-2 text-xs text-muted-foreground">
+                {readMinutes} min read
+                {(submission.tags ?? []).length > 0 ? ` · ${(submission.tags ?? []).map((tag) => `#${tag}`).join(" ")}` : ""}
+              </p>
               <div className="prose-anime prose prose-invert mt-4 max-w-none prose-sm md:prose-base">
                 <ContributorMarkdown markdown={submission.content_md} />
               </div>
             </div>
+          </section>
+
+          <section className="rounded-xl border border-border bg-card p-5">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
+              Guardrails ({report.blocking.length} blocking)
+            </h2>
+            {report.findings.length === 0 ? (
+              <p className="mt-3 text-sm text-muted-foreground">Nothing to flag. This can publish as it stands.</p>
+            ) : (
+              <ul className="mt-3 space-y-1.5 text-sm">
+                {report.findings.map((finding, index) => (
+                  <li
+                    key={`${finding.id}-${index}`}
+                    className={cn(
+                      "rounded-md border px-2.5 py-2",
+                      finding.severity === "block"
+                        ? "border-red-500/40 bg-red-500/10"
+                        : finding.severity === "warn"
+                          ? "border-orange-500/40 bg-orange-500/10"
+                          : "border-border bg-muted/30",
+                    )}
+                  >
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      {finding.severity}
+                    </span>{" "}
+                    {finding.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-border bg-card p-5">
+            <SocialPreview
+              title={submission.title ?? ""}
+              excerpt={submission.excerpt ?? ""}
+              slug={livePost?.slug ?? slugifyTitle(submission.title ?? "")}
+              coverImage={submission.cover_image ?? null}
+            />
           </section>
 
           {diff ? (

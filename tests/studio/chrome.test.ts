@@ -105,3 +105,41 @@ describe.skipIf(!BASE)("studio routes render as an app, not as the website", () 
     }
   })
 })
+
+/**
+ * Prompt 52, 1.3: the editor routes must live inside the dashboard shell.
+ * Checked in source so it fails even when no server is running.
+ */
+describe("the editor is inside the dashboard shell", () => {
+  it("the editor layout renders StudioShell in editor mode", async () => {
+    const { readFileSync } = await import("node:fs")
+    const source = readFileSync("app/(studio)/contributor/(editor)/layout.tsx", "utf8")
+    expect(source).toContain("StudioShell")
+    expect(source).toContain("editorMode")
+    // The old bare full-screen frame is gone.
+    expect(source).not.toMatch(/return <div className="min-h-dvh">\{children\}<\/div>/)
+  })
+
+  it("the shell hides the mobile tab bar when the keyboard is open", async () => {
+    const { readFileSync } = await import("node:fs")
+    const source = readFileSync("components/studio/studio-shell.tsx", "utf8")
+    expect(source).toContain("visualViewport")
+    expect(source).toMatch(/keyboardOpen/)
+    expect(source).toContain("STUDIO_EDITOR_FOCUS_STORAGE_KEY")
+  })
+})
+
+describe.skipIf(!BASE)("editor routes keep the shell", () => {
+  it("new and edit both render inside the studio shell", async () => {
+    const cookie = await contributorCookie()
+    for (const route of ["/contributor/new", "/contributor/articles/1/edit"]) {
+      const res = await fetchHtml(route, cookie)
+      expect(res.status, route).toBe(200)
+      expect(res.body, route).toContain('id="studio-main"')
+      expect(res.body, route).toContain('aria-label="Studio tabs"')
+      for (const marker of FORBIDDEN_MARKERS) {
+        expect(res.body.includes(marker), `${route} must not contain ${marker}`).toBe(false)
+      }
+    }
+  })
+})

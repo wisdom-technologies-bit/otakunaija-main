@@ -13,12 +13,18 @@
  */
 
 import { revalidatePath } from "next/cache"
+import { enqueuePushEvent } from "@/lib/push"
+import { createPost, updatePost, getAdminPostById } from "@/lib/admin-queries"
+import { resolveReadTime, countWords, validOverride } from "@/lib/studio/read-time"
+import { normaliseTags, MAX_CONTRIBUTOR_TAGS } from "@/lib/studio/tags"
 import { sql } from "@/lib/db"
 import { getCurrentSession } from "@/lib/auth"
 import { requireContributorForAction } from "@/lib/contributors/session"
 import {
   getSubmissionForContributor,
   saveSubmissionDraft,
+  saveSubmissionDraftGuarded,
+  type SubmissionRow,
   submitSubmission,
   loadSimilarityCandidates,
   getSubmissionCounts,
@@ -30,9 +36,11 @@ import { extractMarkdownLinks } from "@/lib/contributors/markdown"
 import { sendSubmissionReceivedEmail } from "@/lib/contributors/email"
 import { newsletterConfig } from "@/lib/newsletter/config"
 import type { TrustLevel } from "@/lib/contributors/constants"
-import { validateStudioDoc } from "@/lib/studio/validate"
-import { docToMarkdown, markdownToDoc } from "@/lib/studio/serialize-markdown"
-import { runChecks, type CheckMeta } from "@/lib/studio/checks"
+import { markdownToDoc } from "@/lib/studio/serialize-markdown"
+import { docToMarkdown } from "@/lib/studio/serialize-markdown"
+import { recordSlugChange } from "@/lib/studio/slug-redirects"
+import { prepareStudio, parseDoc, type StudioPayload as Payload } from "@/lib/studio/prepare"
+import { hashContent } from "@/lib/studio/hash"
 import {
   getRevision,
   listRevisionSummaries,
@@ -40,80 +48,52 @@ import {
   type RevisionSummary,
 } from "@/lib/studio/revisions"
 
-export type StudioSaveResult = { ok: boolean; message: string; savedAt?: number; wordCount?: number }
+export type StudioConflictCopy = {
+  version: number
+  /** The copy the server holds now, as JSON, or "" for a markdown-only draft. */
+  docJson: string
+  markdown: string
+  savedAt?: number
+  meta: {
+    title: string
+    excerpt: string
+    category: string
+    tags: string[]
+    coverImage: string
+    coverCredit: string
+    sources: { url: string; label: string }[]
+    readTime: number | null
+  }
+}
+
+export type StudioSaveResult = {
+  ok: boolean
+  message: string
+  savedAt?: number
+  wordCount?: number
+  /** Top-level block to scroll to when the write was rejected. */
+  locate?: number
+  /** The row version after a successful write; the next write builds on it. */
+  version?: number
+  /** Admin posts: a hash of the stored document, used as the base for the next save. */
+  hash?: string
+  /**
+   * Set when someone else saved this draft since the client last read it. The
+   * editor shows keep-mine / take-theirs / compare instead of overwriting.
+   */
+  conflict?: StudioConflictCopy
+}
 export type StudioSubmitResult = StudioSaveResult & { failures?: string[] }
-
-type Payload = {
-  /** JSON string: see the note on StudioEditorPayload. */
-  docJson?: string
-  title?: string
-  excerpt?: string
-  category?: string
-  tags?: string[]
-  coverImage?: string
-  coverAlt?: string
-  coverCredit?: string
-  sources?: { url: string; label: string }[]
-}
-
-function normalise(payload: Payload) {
-  return {
-    title: String(payload.title ?? "").slice(0, 200),
-    excerpt: String(payload.excerpt ?? "").slice(0, 400),
-    category: String(payload.category ?? "").slice(0, 40),
-    tags: Array.isArray(payload.tags) ? payload.tags.slice(0, 12).map((tag) => String(tag).slice(0, 30)) : [],
-    coverImage: String(payload.coverImage ?? "").slice(0, 1000),
-    coverAlt: String(payload.coverAlt ?? "").slice(0, 300),
-    coverCredit: String(payload.coverCredit ?? "").slice(0, 200),
-    sources: Array.isArray(payload.sources)
-      ? payload.sources.slice(0, 12).map((source) => ({
-          url: String(source?.url ?? "").slice(0, 1000),
-          label: String(source?.label ?? "").slice(0, 120),
-        }))
-      : [],
-  }
-}
-
-/** Validates and derives. One place, so save and submit cannot disagree. */
-function parseDoc(docJson: unknown): unknown {
-  if (typeof docJson !== "string" || docJson.length === 0) return null
-  try {
-    return JSON.parse(docJson)
-  } catch {
-    return null
-  }
-}
-
-function prepare(payload: Payload, role: "contributor" | "admin") {
-  const parsedDoc = parseDoc(payload.docJson)
-  if (parsedDoc === null) {
-    return { ok: false as const, message: "The document could not be read. Reload the editor and try again." }
-  }
-  const validation = validateStudioDoc(parsedDoc)
-  if (!validation.ok) {
-    return {
-      ok: false as const,
-      message: `The document was rejected at ${validation.issues[0]?.path || "the root"}: ${validation.issues[0]?.message ?? "unknown problem"}`,
-    }
-  }
-  const meta = normalise(payload)
-  const doc = parsedDoc as Record<string, unknown>
-  const markdown = docToMarkdown(doc)
-  const checkMeta: CheckMeta = {
-    ...meta,
-    tags: meta.tags,
-    sources: meta.sources,
-    role,
-  }
-  const report = runChecks(doc as never, checkMeta)
-  return { ok: true as const, meta, doc, markdown, report, wordCount: validation.wordCount }
-}
 
 // ---------------------------------------------------------------------------
 // Contributor
 // ---------------------------------------------------------------------------
 
-export async function saveStudioDraftAction(id: number, payload: Payload): Promise<StudioSaveResult> {
+export async function saveStudioDraftAction(
+  id: number,
+  payload: Payload,
+  baseVersion?: number | null,
+): Promise<StudioSaveResult> {
   let contributor
   try {
     contributor = await requireContributorForAction()
@@ -121,8 +101,8 @@ export async function saveStudioDraftAction(id: number, payload: Payload): Promi
     return { ok: false, message: "Sign in to continue" }
   }
 
-  const prepared = prepare(payload, "contributor")
-  if (!prepared.ok) return { ok: false, message: prepared.message }
+  const prepared = prepareStudio(payload, "contributor")
+  if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
 
   const existing = await getSubmissionForContributor(id, contributor.id)
   if (!existing) return { ok: false, message: "That draft was not found." }
@@ -130,19 +110,36 @@ export async function saveStudioDraftAction(id: number, payload: Payload): Promi
     return { ok: false, message: "This submission is read-only while it waits for review." }
   }
 
-  const saved = await saveSubmissionDraft(id, contributor.id, {
-    title: prepared.meta.title,
-    excerpt: prepared.meta.excerpt,
-    category: prepared.meta.category,
-    tags: prepared.meta.tags,
-    coverImage: prepared.meta.coverImage,
-    coverCredit: prepared.meta.coverCredit,
-    contentMd: prepared.markdown,
-    contentJson: prepared.doc,
-    sources: prepared.meta.sources,
-    wordCount: prepared.wordCount,
-  })
-  if (!saved) return { ok: false, message: "This submission is read-only while it waits for review." }
+  const outcome = await saveSubmissionDraftGuarded(
+    id,
+    contributor.id,
+    {
+      title: prepared.meta.title,
+      excerpt: prepared.meta.excerpt,
+      category: prepared.meta.category,
+      tags: prepared.meta.tags,
+      coverImage: prepared.meta.coverImage,
+      coverCredit: prepared.meta.coverCredit,
+      contentMd: prepared.markdown,
+      contentJson: prepared.doc,
+      sources: prepared.meta.sources,
+      wordCount: prepared.wordCount,
+      readTimeOverride: prepared.meta.readTime,
+    },
+    baseVersion ?? null,
+  )
+
+  if (outcome.status === "conflict") {
+    return {
+      ok: false,
+      message: "This draft was saved somewhere else since you opened it.",
+      conflict: conflictCopy(outcome.row),
+    }
+  }
+  if (outcome.status === "not-found") {
+    return { ok: false, message: "This submission is read-only while it waits for review." }
+  }
+  const saved = outcome.row
 
   void recordRevision({
     entityType: "submission",
@@ -157,7 +154,27 @@ export async function saveStudioDraftAction(id: number, payload: Payload): Promi
     reason: "autosave_checkpoint",
   }).catch(() => {})
 
-  return { ok: true, message: "Saved", savedAt: Date.now(), wordCount: saved.word_count }
+  return { ok: true, message: "Saved", savedAt: Date.now(), wordCount: saved.word_count, version: saved.version }
+}
+
+/** The server's copy of a draft, in the shape the editor can adopt. */
+function conflictCopy(row: SubmissionRow): StudioConflictCopy {
+  return {
+    version: row.version,
+    docJson: row.content_json ? JSON.stringify(row.content_json) : "",
+    markdown: row.content_md ?? "",
+    savedAt: row.updated_at ? new Date(row.updated_at).getTime() : undefined,
+    meta: {
+      title: row.title ?? "",
+      excerpt: row.excerpt ?? "",
+      category: row.category ?? "",
+      tags: row.tags ?? [],
+      coverImage: row.cover_image ?? "",
+      coverCredit: row.cover_credit ?? "",
+      sources: row.sources ?? [],
+      readTime: row.read_time_override ?? null,
+    },
+  }
 }
 
 export async function submitStudioForReviewAction(id: number, payload: Payload): Promise<StudioSubmitResult> {
@@ -168,8 +185,8 @@ export async function submitStudioForReviewAction(id: number, payload: Payload):
     return { ok: false, message: "Sign in to continue" }
   }
 
-  const prepared = prepare(payload, "contributor")
-  if (!prepared.ok) return { ok: false, message: prepared.message }
+  const prepared = prepareStudio(payload, "contributor")
+  if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
 
   const existing = await getSubmissionForContributor(id, contributor.id)
   if (!existing) return { ok: false, message: "That draft was not found." }
@@ -213,6 +230,7 @@ export async function submitStudioForReviewAction(id: number, payload: Payload):
     sources: prepared.meta.sources,
     wordCount: prepared.wordCount,
     similarity,
+    readTimeOverride: prepared.meta.readTime,
   })
   if (!submitted) return { ok: false, message: "This submission has already been sent for review." }
 
@@ -263,20 +281,76 @@ async function requireAdmin() {
   return session
 }
 
-export async function saveAdminStudioDocAction(postId: number, payload: Payload): Promise<StudioSaveResult> {
+/**
+ * The post fields the studio writes. One builder, so save, publish and create
+ * cannot drift apart.
+ */
+function postInputFromPrepared(prepared: ReturnType<typeof prepareStudio> & { ok: true }, doc: unknown) {
+  const words = countWords(prepared.markdown)
+  return {
+    title: prepared.meta.title,
+    excerpt: prepared.meta.excerpt,
+    content: prepared.markdown,
+    category: prepared.meta.category || "News",
+    cover_image: prepared.meta.coverImage || null,
+    author: prepared.meta.author || "OtakuNaija Team",
+    tags: prepared.meta.tags,
+    featured: prepared.meta.featured,
+    trending: prepared.meta.trending,
+    read_time: resolveReadTime(words, prepared.meta.readTime),
+    slug: prepared.meta.slug || undefined,
+    content_json: doc,
+    writeContentJson: true,
+  }
+}
+
+export async function saveAdminStudioDocAction(
+  postId: number,
+  payload: Payload,
+  baseHash?: string | null,
+): Promise<StudioSaveResult> {
   await requireAdmin()
 
-  const prepared = prepare(payload, "admin")
-  if (!prepared.ok) return { ok: false, message: prepared.message }
+  const prepared = prepareStudio(payload, "admin")
+  if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
+  if (!prepared.meta.title.trim()) return { ok: false, message: "Add a title before saving." }
 
-  const rows = (await sql`
-    UPDATE posts
-       SET content_json = ${JSON.stringify(prepared.doc)}::jsonb,
-           content = ${prepared.markdown}
-     WHERE id = ${postId}
-     RETURNING id
-  `) as unknown as { id: number }[]
-  if (rows.length === 0) return { ok: false, message: "That post was not found." }
+  // posts has no version column, so the guard is a hash of the stored document:
+  // if it moved since this tab read it, the write is refused and the current
+  // copy is handed back for the keep-mine / take-theirs dialog.
+  if (baseHash) {
+    const current = await getAdminPostById(postId)
+    if (!current) return { ok: false, message: "That post could not be found. It may have been deleted." }
+    const currentHash = hashContent(current.content_json ?? null)
+    if (currentHash !== baseHash) {
+      return {
+        ok: false,
+        message: "This post was changed somewhere else since you opened it.",
+        conflict: {
+          version: 0,
+          docJson: current.content_json ? JSON.stringify(current.content_json) : "",
+          markdown: current.content ?? "",
+          meta: {
+            title: current.title ?? "",
+            excerpt: current.excerpt ?? "",
+            category: current.category ?? "",
+            tags: current.tags ?? [],
+            coverImage: current.cover_image ?? "",
+            coverCredit: "",
+            sources: [],
+            readTime: current.read_time ?? null,
+          },
+        },
+      }
+    }
+  }
+
+  let saved
+  try {
+    saved = await updatePost({ id: postId, ...postInputFromPrepared(prepared, prepared.doc) })
+  } catch {
+    return { ok: false, message: "That post could not be saved. It may have been deleted." }
+  }
 
   void recordRevision({
     entityType: "post",
@@ -293,37 +367,101 @@ export async function saveAdminStudioDocAction(postId: number, payload: Payload)
 
   revalidatePath("/admin/posts")
   revalidatePath(`/admin/posts/${postId}/edit`)
-  return { ok: true, message: "Saved", savedAt: Date.now(), wordCount: prepared.wordCount }
+  return {
+    ok: true,
+    message: "Saved",
+    savedAt: Date.now(),
+    wordCount: prepared.wordCount,
+    version: 0,
+    // The next save builds on this hash, so a second tab cannot overwrite.
+    hash: hashContent(saved.content_json ?? prepared.doc),
+  }
 }
 
 export async function publishAdminStudioDocAction(postId: number, payload: Payload): Promise<StudioSubmitResult> {
   await requireAdmin()
 
-  const prepared = prepare(payload, "admin")
-  if (!prepared.ok) return { ok: false, message: prepared.message }
-  // An admin may publish with warnings outstanding, but the findings are still
-  // returned so the reason for any override is visible before the click.
+  const prepared = prepareStudio(payload, "admin")
+  if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
+  // Alt text, credit and the other blockers are enforced here for admins too:
+  // a live article with an undescribed image is a published defect.
   if (prepared.report.blocking.length > 0) {
     return {
       ok: false,
-      message: "These are normally blocking. Fix them, or publish from the classic editor with a reason.",
+      message: "These must be fixed before publishing.",
       failures: prepared.report.blocking.map((finding) => finding.message),
+      locate: prepared.report.blocking[0]?.locate,
     }
   }
 
-  const rows = (await sql`
-    UPDATE posts
-       SET content_json = ${JSON.stringify(prepared.doc)}::jsonb,
-           content = ${prepared.markdown}
-     WHERE id = ${postId}
-     RETURNING id, slug
-  `) as unknown as { id: number; slug: string }[]
-  if (rows.length === 0) return { ok: false, message: "That post was not found." }
+  // The slug before this save, so a rename can leave a redirect behind.
+  const before = (await sql`SELECT slug FROM posts WHERE id = ${postId}`) as { slug: string }[]
 
+  let post
+  try {
+    post = await updatePost({ id: postId, ...postInputFromPrepared(prepared, prepared.doc) })
+  } catch {
+    return { ok: false, message: "That post could not be published. It may have been deleted." }
+  }
+
+  if (before[0]?.slug && before[0].slug !== post.slug) {
+    await recordSlugChange(post.id, before[0].slug, post.slug).catch(() => {})
+    revalidatePath(`/blog/${before[0].slug}`)
+  }
+
+  void enqueuePushEvent("post", post.id).catch(() => {})
   revalidatePath("/blog")
-  revalidatePath(`/blog/${rows[0].slug}`)
+  revalidatePath(`/blog/${post.slug}`)
   revalidatePath("/admin/posts")
+  revalidatePath("/rss.xml")
+  revalidatePath("/sitemap.xml")
   return { ok: true, message: "Published", wordCount: prepared.wordCount }
+}
+
+/**
+ * Creates a post from the studio. Used by /admin/posts/new, including the
+ * news-automation prefill, and returns the new id so the client can move to the
+ * edit URL.
+ */
+export async function createAdminStudioPostAction(
+  payload: Payload,
+  options: { newsId?: number } = {},
+): Promise<StudioSubmitResult & { postId?: number }> {
+  await requireAdmin()
+
+  const prepared = prepareStudio(payload, "admin")
+  if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
+  if (!prepared.meta.title.trim()) return { ok: false, message: "Add a title before saving." }
+  if (!prepared.meta.category) return { ok: false, message: "Pick a category before saving." }
+
+  let post
+  try {
+    post = await createPost(postInputFromPrepared(prepared, prepared.doc))
+  } catch {
+    return { ok: false, message: "The post could not be created. Try again." }
+  }
+
+  const newsId = options.newsId
+  if (newsId && Number.isInteger(newsId) && newsId > 0) {
+    try {
+      const baseUrl = process.env.NEWS_API_URL
+      const apiKey = process.env.NEWS_API_KEY
+      if (!baseUrl || !apiKey) throw new Error("News API is not configured")
+      const response = await fetch(`${baseUrl.replace(/\/$/, "")}/api/news/${newsId}/mark-inserted`, {
+        method: "POST",
+        headers: { "X-News-Api-Key": apiKey },
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (!response.ok) throw new Error(`News API returned ${response.status}`)
+    } catch (error) {
+      console.error("[admin] Failed to mark news item as inserted", error)
+    }
+  }
+
+  void enqueuePushEvent("post", post.id).catch(() => {})
+  revalidatePath("/admin/posts")
+  revalidatePath("/blog")
+  return { ok: true, message: "Post created", wordCount: prepared.wordCount, postId: post.id }
 }
 
 // ---------------------------------------------------------------------------

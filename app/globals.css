@@ -261,3 +261,59 @@
 @media (prefers-reduced-motion: reduce) {
   .announcement-bell-shake { animation: none; }
 }
+
+/*
+ * Reader image lightbox (Prompt 52, 2.5).
+ *
+ * No JavaScript: the picture is a link to an element with an id, and the overlay
+ * only exists while that id is the URL fragment. `display: none` until then also
+ * means the full-size image is not downloaded unless a reader opens it.
+ */
+.reader-figure-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+.reader-figure-link:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 4px;
+}
+.reader-lightbox {
+  display: none;
+}
+.reader-lightbox:target {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgb(0 0 0 / 0.92);
+}
+.reader-lightbox img {
+  max-width: 96vw;
+  max-height: 92vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 0.5rem;
+}
+.reader-lightbox-close {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.14);
+  color: #fff;
+  font-size: 1.1rem;
+  text-decoration: none;
+}
+.reader-lightbox-close:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}

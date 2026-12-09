@@ -4,8 +4,10 @@ import { getContributor } from "@/lib/contributors/session"
 import { getSubmissionForContributor } from "@/lib/contributors/repo"
 import { BLOG_CATEGORIES } from "@/lib/post-meta"
 import { markdownToDoc } from "@/lib/studio/serialize-markdown"
+import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import type { StudioDoc } from "@/lib/studio/schema"
 import { ContributorEditor } from "@/components/studio/editor/contributor-editor"
+import { listTagSuggestions } from "@/lib/studio/queries"
 import { ClassicContributorEditor } from "@/components/studio/editor/classic-contributor-editor"
 
 export const metadata: Metadata = {
@@ -44,6 +46,7 @@ export default async function EditArticlePage({
     coverAlt: "",
     coverCredit: submission.cover_credit ?? "",
     sources: (submission.sources as { url: string; label: string }[] | null) ?? [],
+    readTime: submission.read_time_override ?? null,
   }
 
   // The classic editor is kept for one release: `?classic=1`.
@@ -62,19 +65,26 @@ export default async function EditArticlePage({
 
   // Canonical JSON when it exists; otherwise the old markdown is converted once
   // and the JSON becomes canonical from the next save onwards.
+  // Normalised on read: a draft written before link `title` was allowed still
+  // opens and still submits, without the writer touching it.
   const doc: StudioDoc | null = submission.content_json
-    ? (submission.content_json as StudioDoc)
+    ? (normalizeStoredDoc(submission.content_json) as StudioDoc)
     : submission.content_md
-      ? (markdownToDoc(submission.content_md) as StudioDoc)
+      ? (normalizeStoredDoc(markdownToDoc(submission.content_md)) as StudioDoc)
       : null
+
+  const tagSuggestions = await listTagSuggestions()
 
   return (
     <ContributorEditor
       id={submission.id}
       doc={doc}
       meta={meta}
+      tagSuggestions={tagSuggestions}
       categories={[...BLOG_CATEGORIES]}
       readOnly={readOnly}
+      contributorId={contributor.id}
+      version={submission.version}
     />
   )
 }

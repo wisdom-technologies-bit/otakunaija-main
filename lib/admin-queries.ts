@@ -110,13 +110,21 @@ export type CreatePostInput = {
   trending?: boolean
   read_time?: number
   slug?: string
+  /**
+   * Canonical studio JSON. Written only by the studio editor; the classic
+   * editor leaves it untouched so a markdown-only post keeps rendering through
+   * the legacy path.
+   */
+  content_json?: unknown
+  /** Set only when the studio is explicitly writing the canonical doc. */
+  writeContentJson?: boolean
 }
 
 export async function createPost(input: CreatePostInput): Promise<Post> {
   const slug = await ensureUniqueSlug(input.slug || input.title)
   const tags = input.tags ?? []
   const rows = await sql`
-    INSERT INTO posts (slug, title, excerpt, content, cover_image, category, author, tags, featured, trending, read_time)
+    INSERT INTO posts (slug, title, excerpt, content, cover_image, category, author, tags, featured, trending, read_time, content_json)
     VALUES (
       ${slug},
       ${input.title},
@@ -128,7 +136,8 @@ export async function createPost(input: CreatePostInput): Promise<Post> {
       ${tags},
       ${input.featured ?? false},
       ${input.trending ?? false},
-      ${input.read_time ?? 5}
+      ${input.read_time ?? 5},
+      ${input.writeContentJson && input.content_json != null ? JSON.stringify(input.content_json) : null}::jsonb
     )
     RETURNING *
   `
@@ -140,6 +149,7 @@ export type UpdatePostInput = CreatePostInput & { id: number }
 export async function updatePost(input: UpdatePostInput): Promise<Post> {
   const slug = input.slug ? await ensureUniqueSlug(input.slug, input.id) : undefined
   const tags = input.tags ?? []
+  const json = input.writeContentJson && input.content_json != null ? JSON.stringify(input.content_json) : null
   const rows = slug
     ? await sql`
         UPDATE posts SET
@@ -153,7 +163,8 @@ export async function updatePost(input: UpdatePostInput): Promise<Post> {
           tags = ${tags},
           featured = ${input.featured ?? false},
           trending = ${input.trending ?? false},
-          read_time = ${input.read_time ?? 5}
+          read_time = ${input.read_time ?? 5},
+          content_json = COALESCE(${json}::jsonb, content_json)
         WHERE id = ${input.id}
         RETURNING *
       `
@@ -168,7 +179,8 @@ export async function updatePost(input: UpdatePostInput): Promise<Post> {
           tags = ${tags},
           featured = ${input.featured ?? false},
           trending = ${input.trending ?? false},
-          read_time = ${input.read_time ?? 5}
+          read_time = ${input.read_time ?? 5},
+          content_json = COALESCE(${json}::jsonb, content_json)
         WHERE id = ${input.id}
         RETURNING *
       `
