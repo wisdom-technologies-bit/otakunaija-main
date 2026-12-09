@@ -11,6 +11,7 @@ import { HomeTrendingSeries, type TrendingSeriesItem } from "@/components/home/h
 import { HomeNewsTopics } from "@/components/home/home-news-topics"
 import { SiteHeader } from "@/components/site-header"
 import { SiteFooter } from "@/components/site-footer"
+import { AaaMobileBanner } from "@/components/ads/aaa-mobile-banner"
 import { HomeSidebar } from "@/components/home/home-sidebar"
 import { AdSlot } from "@/components/ad-slot"
 import { PollPlacement } from "@/components/poll-placement"
@@ -91,6 +92,7 @@ export default async function HomePage() {
   return (
     <div className="flex min-h-dvh flex-col">
       <SiteHeader />
+      <AaaMobileBanner />
 
       <main className={`${hpDisplay.variable} home-premium otk-page flex-1`}>
         <HomeHero posts={featured.slice(0, 4)} />

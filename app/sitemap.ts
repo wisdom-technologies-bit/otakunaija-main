@@ -23,6 +23,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/privacy`, changeFrequency: "yearly", priority: 0.3 },
     { url: `${BASE}/terms`, changeFrequency: "yearly", priority: 0.3 },
     { url: `${BASE}/polls`, changeFrequency: "daily", priority: 0.8 },
+    // Partner feature page: static, hand-written, indexed like any article.
+    { url: `${BASE}/learn-how-to-draw-anime`, changeFrequency: "monthly", priority: 0.7 },
     // Public contributor pages. /contributors/join and /contributors/verify are
     // intentionally absent: they are noindex.
     { url: `${BASE}/contributors`, changeFrequency: "weekly", priority: 0.7 },

@@ -1,0 +1,963 @@
+/*
+ * Anime Art Academy feature page: /learn-how-to-draw-anime
+ *
+ * Hand-written editorial CSS, scoped to `.aaa` so it cannot leak into the rest
+ * of the dark site. Nothing here depends on the app's Tailwind theme tokens:
+ * this page is a printed insert, sumi ink on washi paper, with a single
+ * vermilion red-pen accent. Sharp corners, 2px rules, hard offset shadows.
+ * No soft gradients, no glass, no purple.
+ */
+
+.aaa {
+  --paper: #faf8f5;
+  --paper-warm: #f2ece1;
+  --paper-card: #ffffff;
+  --ink: #141416;
+  --ink-soft: #2b2b30;
+  --ink-70: rgba(20, 20, 22, 0.7);
+  --ink-45: rgba(20, 20, 22, 0.45);
+  --hair: rgba(20, 20, 22, 0.14);
+  --vermilion: #d93829;
+  --vermilion-soft: rgba(217, 56, 41, 0.12);
+
+  --font-body: var(--font-aaa-sans), system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-head: var(--font-aaa-display), "Iowan Old Style", "Times New Roman", Georgia, serif;
+  --font-hand: var(--font-aaa-hand), "Bradley Hand", "Segoe Script", cursive;
+  --font-jp: var(--font-aaa-jp), "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, "Noto Sans CJK JP", sans-serif;
+
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.aaa ::selection {
+  background: var(--vermilion);
+  color: #fff;
+}
+
+.aaa a {
+  color: inherit;
+}
+
+.aaa :focus-visible {
+  outline: 3px solid var(--vermilion);
+  outline-offset: 3px;
+}
+
+.aaa-shell {
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding-inline: 20px;
+}
+
+@media (min-width: 768px) {
+  .aaa-shell {
+    padding-inline: 32px;
+  }
+}
+
+/* ---------------------------------------------------------------- hero --- */
+
+.aaa-hero {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--ink);
+  color: var(--paper);
+  border-bottom: 2px solid var(--ink);
+}
+
+.aaa-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(250, 248, 245, 0.2) 1px, transparent 1.4px);
+  background-size: 5px 5px;
+  opacity: 0.55;
+  -webkit-mask-image: linear-gradient(118deg, #000 0%, rgba(0, 0, 0, 0.35) 46%, transparent 72%);
+  mask-image: linear-gradient(118deg, #000 0%, rgba(0, 0, 0, 0.35) 46%, transparent 72%);
+  pointer-events: none;
+}
+
+.aaa-hero__inner {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+  gap: 56px;
+  align-items: center;
+  padding-block: 72px 80px;
+}
+
+@media (max-width: 960px) {
+  .aaa-hero__inner {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+    padding-block: 44px 52px;
+  }
+}
+
+.aaa-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 22px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.26em;
+  text-transform: uppercase;
+  color: rgba(250, 248, 245, 0.72);
+}
+
+.aaa-eyebrow span:first-child {
+  display: inline-block;
+  padding: 4px 8px;
+  background: var(--vermilion);
+  color: #fff;
+  letter-spacing: 0.16em;
+}
+
+.aaa-h1 {
+  margin: 0;
+  font-family: var(--font-head);
+  font-weight: 700;
+  font-size: clamp(2.15rem, 5.1vw, 4rem);
+  line-height: 1.06;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+.aaa-h1 em {
+  font-style: normal;
+  color: #ff6f5e;
+}
+
+.aaa-lede {
+  margin: 24px 0 0;
+  max-width: 54ch;
+  font-size: clamp(1rem, 1.35vw, 1.12rem);
+  line-height: 1.68;
+  color: rgba(250, 248, 245, 0.82);
+}
+
+.aaa-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 32px;
+}
+
+.aaa-micro {
+  margin: 18px 0 0;
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+  color: rgba(250, 248, 245, 0.58);
+}
+
+.aaa-vertical {
+  position: absolute;
+  z-index: 1;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  writing-mode: vertical-rl;
+  font-family: var(--font-jp);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.4em;
+  text-transform: uppercase;
+  color: rgba(250, 248, 245, 0.34);
+  pointer-events: none;
+}
+
+@media (max-width: 1180px) {
+  .aaa-vertical {
+    display: none;
+  }
+}
+
+/* the key visual: the supplied banner framed like a print, with two manga
+   panels tucked behind it, offset by hand */
+.aaa-hero__art {
+  position: relative;
+  margin: 0;
+  padding: 0 0 26px 0;
+}
+
+.aaa-hero__stack {
+  position: relative;
+}
+
+.aaa-hero__stack img[data-backing] {
+  position: absolute;
+  width: 47%;
+  height: auto;
+  border: 2px solid rgba(250, 248, 245, 0.55);
+  opacity: 0.72;
+  filter: grayscale(1) contrast(1.05);
+}
+
+.aaa-hero__stack img[data-backing="1"] {
+  left: -16px;
+  top: -22px;
+  transform: rotate(-4.5deg);
+}
+
+.aaa-hero__stack img[data-backing="2"] {
+  right: -14px;
+  bottom: -18px;
+  transform: rotate(3.5deg);
+}
+
+@media (max-width: 960px) {
+  .aaa-hero__stack img[data-backing] {
+    display: none;
+  }
+}
+
+.aaa-print {
+  position: relative;
+  z-index: 2;
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 2px solid var(--paper);
+  box-shadow: 10px 10px 0 var(--vermilion);
+}
+
+.aaa-hand {
+  font-family: var(--font-hand);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.aaa-hero__note {
+  position: absolute;
+  z-index: 3;
+  left: -6px;
+  bottom: -6px;
+  display: inline-block;
+  max-width: 15rem;
+  padding: 6px 12px 8px;
+  background: var(--paper);
+  color: var(--vermilion);
+  font-size: 19px;
+  transform: rotate(-2.2deg);
+  box-shadow: 3px 3px 0 rgba(20, 20, 22, 0.6);
+}
+
+@media (max-width: 560px) {
+  .aaa-hero__note {
+    left: auto;
+    right: 4px;
+    bottom: -14px;
+    font-size: 17px;
+    max-width: 12rem;
+  }
+}
+
+/* --------------------------------------------------------------- sheet --- */
+
+.aaa-sheet {
+  background-color: var(--paper);
+  background-image: radial-gradient(rgba(20, 20, 22, 0.055) 0.6px, transparent 0.8px);
+  background-size: 6px 6px;
+}
+
+.aaa-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  padding-block: 22px 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-45);
+}
+
+.aaa-byline span[data-dot] {
+  width: 4px;
+  height: 4px;
+  background: var(--vermilion);
+  display: inline-block;
+}
+
+.aaa-section {
+  padding-block: 56px 0;
+}
+
+@media (min-width: 768px) {
+  .aaa-section {
+    padding-block: 76px 0;
+  }
+}
+
+.aaa-kicker {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--vermilion);
+}
+
+.aaa-kicker::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--hair);
+  transform: translateY(-3px);
+}
+
+.aaa-h2 {
+  margin: 14px 0 0;
+  font-family: var(--font-head);
+  font-weight: 700;
+  font-size: clamp(1.6rem, 3.3vw, 2.6rem);
+  line-height: 1.14;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+.aaa-h3 {
+  margin: 0;
+  font-family: var(--font-head);
+  font-weight: 700;
+  font-size: 1.12rem;
+  line-height: 1.25;
+}
+
+.aaa-prose {
+  margin-top: 22px;
+  max-width: 66ch;
+  font-size: 1.03rem;
+  line-height: 1.75;
+  color: var(--ink-soft);
+}
+
+.aaa-prose > * + * {
+  margin-top: 1.05em;
+}
+
+.aaa-prose strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.aaa-prose--lede > p:first-of-type::first-letter {
+  float: left;
+  font-family: var(--font-head);
+  font-weight: 700;
+  font-size: 3.5em;
+  line-height: 0.78;
+  padding: 8px 10px 0 0;
+  color: var(--ink);
+}
+
+.aaa-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.78fr);
+  gap: 48px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .aaa-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 30px;
+  }
+}
+
+/* ---------------------------------------------------------- disclosure --- */
+
+.aaa-note {
+  position: relative;
+  margin-top: 26px;
+  padding: 18px 22px 20px;
+  background: var(--paper-card);
+  border: 2px solid var(--ink);
+  border-left-width: 9px;
+  border-left-color: var(--vermilion);
+  font-size: 0.95rem;
+  line-height: 1.65;
+  color: var(--ink-soft);
+}
+
+.aaa-note strong {
+  color: var(--ink);
+}
+
+.aaa-note__label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--vermilion);
+}
+
+/* --------------------------------------------------------------- bento --- */
+
+.aaa-bento {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 30px;
+}
+
+@media (max-width: 900px) {
+  .aaa-bento {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .aaa-bento {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.aaa-cell {
+  position: relative;
+  padding: 20px 20px 24px;
+  background: var(--paper-card);
+  border: 2px solid var(--ink);
+}
+
+.aaa-cell[data-wide] {
+  grid-column: span 2;
+}
+
+@media (max-width: 560px) {
+  .aaa-cell[data-wide] {
+    grid-column: span 1;
+  }
+}
+
+.aaa-cell__no {
+  display: block;
+  margin-bottom: 12px;
+  font-family: var(--font-head);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--vermilion);
+}
+
+.aaa-cell p {
+  margin: 10px 0 0;
+  font-size: 0.94rem;
+  line-height: 1.62;
+  color: var(--ink-70);
+}
+
+.aaa-cell__mark {
+  position: absolute;
+  right: 14px;
+  top: 14px;
+  width: 26px;
+  height: 26px;
+  color: var(--ink);
+  opacity: 0.16;
+}
+
+/* ------------------------------------------------------- construction --- */
+
+.aaa-figure {
+  margin: 0;
+  padding: 18px;
+  background: var(--paper-card);
+  border: 2px solid var(--ink);
+}
+
+.aaa-figure figcaption {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: var(--ink-70);
+}
+
+.aaa-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.aaa-toggle {
+  appearance: none;
+  cursor: pointer;
+  padding: 8px 13px;
+  border: 1.5px solid var(--ink);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.aaa-toggle:hover {
+  background: var(--vermilion-soft);
+}
+
+.aaa-toggle[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.aaa-canvas {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--paper);
+  border: 1px solid var(--hair);
+}
+
+.aaa-layer {
+  opacity: 0;
+  transition: opacity 0.24s ease;
+}
+
+.aaa-layer[data-on="true"] {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aaa-layer {
+    transition: none;
+  }
+}
+
+/* ---------------------------------------------------------------- faq ---- */
+
+.aaa-faq {
+  margin-top: 26px;
+  border-top: 2px solid var(--ink);
+}
+
+.aaa-faq details {
+  border-bottom: 1px solid var(--hair);
+}
+
+.aaa-faq summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 18px 2px;
+  cursor: pointer;
+  list-style: none;
+  font-family: var(--font-head);
+  font-size: 1.03rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.aaa-faq summary::-webkit-details-marker {
+  display: none;
+}
+
+.aaa-faq summary::after {
+  content: "+";
+  flex: none;
+  font-family: var(--font-body);
+  font-weight: 700;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--vermilion);
+  transform: translateY(2px);
+}
+
+.aaa-faq details[open] summary::after {
+  content: "\2013";
+}
+
+.aaa-faq details > div {
+  padding: 0 2px 20px;
+  max-width: 68ch;
+  font-size: 0.97rem;
+  line-height: 1.7;
+  color: var(--ink-70);
+}
+
+/* -------------------------------------------------------------- cards ---- */
+
+.aaa-price {
+  padding: 26px 24px 28px;
+  background: var(--paper-card);
+  border: 2px solid var(--ink);
+  box-shadow: 8px 8px 0 var(--vermilion);
+}
+
+.aaa-price__label {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--vermilion);
+}
+
+.aaa-price__amount {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 12px 0 4px;
+  font-family: var(--font-head);
+  font-weight: 700;
+  font-size: 2.6rem;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.aaa-price__amount small {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink-45);
+}
+
+.aaa-list {
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.93rem;
+  line-height: 1.6;
+  color: var(--ink-70);
+}
+
+.aaa-list li {
+  position: relative;
+  padding-left: 20px;
+  margin-top: 8px;
+}
+
+.aaa-list li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 7px;
+  height: 7px;
+  background: var(--vermilion);
+}
+
+/* -------------------------------------------------------------- video ---- */
+
+.aaa-video {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: #000;
+  border: 2px solid var(--ink);
+}
+
+.aaa-video img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.aaa-video video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #000;
+}
+
+.aaa-video__facade {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  background: linear-gradient(0deg, rgba(20, 20, 22, 0.62), rgba(20, 20, 22, 0.1) 55%);
+}
+
+.aaa-video__play {
+  display: grid;
+  place-items: center;
+  width: 74px;
+  height: 74px;
+  border-radius: 999px;
+  background: var(--vermilion);
+  border: 2px solid var(--paper);
+  box-shadow: 0 0 0 10px rgba(217, 56, 41, 0.22);
+  transition: transform 0.16s ease;
+}
+
+.aaa-video__facade:hover .aaa-video__play {
+  transform: scale(1.06);
+}
+
+.aaa-video__play svg {
+  width: 24px;
+  height: 24px;
+  margin-left: 3px;
+  fill: #fff;
+}
+
+.aaa-video__meta {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 9px;
+  background: rgba(20, 20, 22, 0.72);
+  color: var(--paper);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+/* -------------------------------------------------------------- manga ---- */
+
+.aaa-manga {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px;
+  direction: rtl;
+  background: var(--paper-card);
+  border: 2px solid var(--ink);
+}
+
+@media (max-width: 900px) {
+  .aaa-manga {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 620px) {
+  .aaa-manga {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px;
+  }
+}
+
+.aaa-manga figure {
+  position: relative;
+  margin: 0;
+  direction: ltr;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  overflow: hidden;
+}
+
+.aaa-manga img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.aaa-manga figcaption {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  padding: 2px 6px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .aaa-manga figure {
+      animation: aaa-panel-focus linear both;
+      animation-timeline: view();
+      animation-range: entry 4% cover 34%;
+    }
+
+    @keyframes aaa-panel-focus {
+      from {
+        opacity: 0.45;
+        filter: grayscale(1);
+      }
+      to {
+        opacity: 1;
+        filter: grayscale(0);
+      }
+    }
+  }
+}
+
+/* ---------------------------------------------------------------- cta ---- */
+
+.aaa-cta {
+  position: relative;
+  overflow: hidden;
+  margin-top: 64px;
+  padding: 44px 28px 48px;
+  background-color: var(--ink);
+  color: var(--paper);
+  border: 2px solid var(--ink);
+}
+
+.aaa-cta::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(250, 248, 245, 0.18) 1px, transparent 1.4px);
+  background-size: 5px 5px;
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.aaa-cta > * {
+  position: relative;
+}
+
+.aaa-cta .aaa-h2 {
+  color: var(--paper);
+  max-width: 24ch;
+}
+
+.aaa-cta p {
+  max-width: 56ch;
+  color: rgba(250, 248, 245, 0.76);
+}
+
+.aaa-banner-strip {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin-top: 34px;
+  padding: 8px;
+  background: var(--paper-card);
+  border: 2px solid var(--ink);
+}
+
+.aaa-banner-strip img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.aaa-banner-caption {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-45);
+}
+
+.aaa-tall {
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  margin-inline: auto;
+  border: 2px solid var(--ink);
+  background: var(--paper-card);
+}
+
+.aaa-tall img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* ------------------------------------------------------------- buttons --- */
+
+.aaa-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 13px 20px;
+  border: 2px solid var(--ink);
+  background: var(--vermilion);
+  color: #fff;
+  font-family: var(--font-body);
+  font-size: 0.93rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  box-shadow: 4px 4px 0 var(--ink);
+  transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.aaa-btn:hover {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0 var(--ink);
+}
+
+.aaa-btn--ghost {
+  background: transparent;
+  color: var(--ink);
+  box-shadow: 4px 4px 0 var(--hair);
+}
+
+.aaa-btn--ghost:hover {
+  background: var(--vermilion-soft);
+}
+
+.aaa-hero .aaa-btn--ghost,
+.aaa-cta .aaa-btn--ghost {
+  color: var(--paper);
+  border-color: var(--paper);
+  box-shadow: 4px 4px 0 rgba(250, 248, 245, 0.3);
+}
+
+.aaa-hero .aaa-btn--ghost:hover,
+.aaa-cta .aaa-btn--ghost:hover {
+  background: rgba(250, 248, 245, 0.12);
+}
+
+.aaa-btn svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.aaa-footnote {
+  margin-top: 28px;
+  padding-top: 18px;
+  border-top: 1px solid var(--hair);
+  font-size: 0.82rem;
+  line-height: 1.6;
+  color: var(--ink-45);
+  max-width: 74ch;
+}
+
+.aaa-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
