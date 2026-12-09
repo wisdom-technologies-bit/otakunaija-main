@@ -17,7 +17,9 @@ const BASE = process.argv[2] ?? "http://127.0.0.1:3000"
 
 /** Extracts the inner HTML of the first <div class="... prose-anime ...">. */
 export function extractProse(html) {
-  const marker = /<div class="[^"]*\bprose-anime\b[^"]*"[^>]*>/.exec(html)
+  // Attributes come before `class` on the article div, so match the class
+  // anywhere in the opening tag rather than assuming it comes first.
+  const marker = /<div[^>]*class="[^"]*\bprose-anime\b[^"]*"[^>]*>/.exec(html)
   if (!marker) return null
   const start = marker.index + marker[0].length
   const tagRe = /<(\/?)div\b[^>]*>/g

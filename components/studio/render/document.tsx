@@ -79,7 +79,7 @@ function renderInline(nodes: JsonNode[] | undefined, keyPrefix: string): ReactNo
       return <CitationMarker key={key} index={Number(node.attrs?.index ?? 1)} />
     }
     if (node.type === "image") {
-      return <InlineImage key={key} node={node} />
+      return <InlineImage key={key} node={node} lightboxId={`lightbox-${key.replace(/[^a-z0-9-]/gi, "-")}`} />
     }
     return <span key={key}>{renderInline(node.content, key)}</span>
   })
@@ -96,7 +96,7 @@ function cloudinarySrcSet(src: string): string | null {
     .join(", ")
 }
 
-function InlineImage({ node }: { node: JsonNode }) {
+function InlineImage({ node, lightboxId }: { node: JsonNode; lightboxId: string }) {
   const src = typeof node.attrs?.src === "string" ? node.attrs.src : ""
   const alt = typeof node.attrs?.alt === "string" ? node.attrs.alt : ""
   const credit = typeof node.attrs?.credit === "string" ? node.attrs.credit : ""
@@ -111,6 +111,12 @@ function InlineImage({ node }: { node: JsonNode }) {
 
   return (
     <figure className="my-8">
+      {/*
+        Opening the picture full size is a link to a `:target` overlay: no
+        JavaScript reaches the reader, the overlay is `display:none` until it is
+        the target, and the large image is only downloaded when it is opened.
+      */}
+      <a href={`#${lightboxId}`} className="reader-figure-link" aria-label={alt ? `Open image full size: ${alt}` : "Open image full size"}>
       <span
         className="block overflow-hidden rounded-xl border border-border"
         style={{ backgroundColor: color, aspectRatio: `${width} / ${height}` }}
@@ -129,6 +135,7 @@ function InlineImage({ node }: { node: JsonNode }) {
           className="h-auto w-full object-cover"
         />
       </span>
+      </a>
       {caption || credit ? (
         <figcaption className="mt-2 text-xs text-muted-foreground">
           {caption}
@@ -136,6 +143,13 @@ function InlineImage({ node }: { node: JsonNode }) {
           {credit ? <span className="italic">Credit: {credit}</span> : null}
         </figcaption>
       ) : null}
+      <div id={lightboxId} className="reader-lightbox" role="dialog" aria-label={alt || "Image"}>
+        <a href="#" className="reader-lightbox-close" aria-label="Close image">
+          ✕
+        </a>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={src} alt={alt} />
+      </div>
     </figure>
   )
 }
@@ -181,7 +195,7 @@ function renderBlock(node: JsonNode, key: string): ReactNode {
       return <hr key={key} />
 
     case "image":
-      return <InlineImage key={key} node={node} />
+      return <InlineImage key={key} node={node} lightboxId={`lightbox-${key.replace(/[^a-z0-9-]/gi, "-")}`} />
 
     case "table":
       return (
