@@ -3,6 +3,7 @@ import { BLOG_CATEGORIES, getAllSlugs } from "@/lib/posts"
 import { getAllSeriesWithEpisodesForSitemap } from "@/lib/db/queries"
 import { getPublicPollSlugs } from "@/lib/db/queries/polls"
 import { listAuthorsWithPosts } from "@/lib/contributors/public"
+import { sitemapEntities } from "@/lib/entities/queries"
 
 export const dynamic = "force-dynamic"
 
@@ -14,6 +15,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const publicPolls = await getPublicPollSlugs()
   // Only authors with at least one published article are listed.
   const authors = await listAuthorsWithPosts()
+  // Entity pages only when they are active AND not thin (Part 2.5). The query
+  // returns [] when the entity tables are not installed, so this is safe before
+  // the SQL is applied.
+  const entities = await sitemapEntities()
 
   const staticRoutes: MetadataRoute.Sitemap = [
     { url: `${BASE}/`, changeFrequency: "daily", priority: 1.0 },
@@ -70,6 +75,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.7,
   }))
 
+  const entityRoutes: MetadataRoute.Sitemap = entities.map((entity) => ({
+    url: `${BASE}/topics/${entity.type}/${entity.slug}`,
+    lastModified: entity.updatedAt ? new Date(entity.updatedAt) : undefined,
+    changeFrequency: "weekly" as const,
+    priority: 0.6,
+  }))
+
   const episodeRoutes: MetadataRoute.Sitemap = allSeries.flatMap((s) =>
     s.episodes.map((e) => ({
       url: `${BASE}/episodes/${s.slug}/${e.slug}`,
@@ -88,5 +100,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...episodeRoutes,
     ...pollRoutes,
     ...authorRoutes,
+    ...entityRoutes,
   ]
 }

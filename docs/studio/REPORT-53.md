@@ -180,3 +180,90 @@ process without the test hatch, which is deliberately unavailable to a running
 Stated at the top of this report: `/api/cron/link-check` exists and is correct,
 but creating the daily job is an OWNER action. This repository has no scheduler
 config.
+
+---
+
+## Part 2 — the entity database
+
+### 2.1 Tables
+
+`docs/sql/entities-53.sql` (rollback in `docs/sql/entities-53-rollback.sql`).
+Applied twice to the local database to prove idempotency.
+
+- `entities` — `lib/entities/queries.ts:1` reads it; the schema carries the type
+  check, `unique (type, slug)`, partial unique indexes on `anilist_id` / `mal_id`
+  / `tmdb_id` (only when present), a 300-character cap on `summary` and a
+  10-alias cap, `site_series_id` as a real foreign key to the existing `series`
+  table (linked, not duplicated), `status`, `merged_into_id`, and audit columns.
+- `entity_mentions` — `unique (entity_id, source_type, source_id)`, indexed by
+  source and by entity.
+- `entity_edits` — append-only audit with a jsonb diff.
+- `entity_anilist_cache` — 24-hour cache for AniList answers.
+
+Search: three GIN indexes (`name`, `native_name` trigram, `aliases` array). The
+first attempt built one index over `name || native_name || array_to_string(aliases)`
+and Postgres refused it: `array_to_string` is STABLE, not IMMUTABLE, so it cannot
+appear in an index expression. That is why there are three indexes and the alias
+scan is `EXISTS (SELECT 1 FROM unnest(aliases) …)`.
+
+Feature detection: `entitiesAvailable()` (`lib/entities/queries.ts:29`) caches
+`to_regclass('public.entities')`. Every screen checks it and shows a staff-only
+"database update pending" notice; the public `/topics` pages 404 and the sitemap
+adds nothing. Verified in the browser with the SQL applied; the pending branch is
+unit-tested through the `null` returns of each reader.
+
+### 2.2 Admin `/admin/entities`
+
+List, search (name / native name / alias), filter by type and status, paginate:
+`app/(admin)/admin/entities/page.tsx:1`. Create and edit with the per-type facts
+form, aliases, image URL + required alt + required credit, series link, merge,
+hide, delete-if-unreferenced: `app/(admin)/admin/entities/[id]/page.tsx:1` and
+`components/admin/entity-form.tsx:1`. The pending queue with approve / reject +
+reason is on the list screen. Actions: `app/actions/entities.ts:1`.
+
+Deleting records no audit row: `entity_edits` cascades, so a hard delete takes its
+own history with it. Hide and merge keep history, and those are the normal routes
+(`lib/entities/queries.ts` `deleteEntity`).
+
+### 2.3 AniList import
+
+`lib/entities/anilist.ts:1` — search for anime, manga, characters, staff and
+studios through the shared safe fetcher only; 24-hour DB cache; a local 60/minute
+throttle in front of the API; one retry honouring `Retry-After`; `logOnce` so a
+broken API writes one line, not one per keystroke; and every failure returns
+`busy` with the message "AniList is busy, try again in a minute." The UI shows it
+(`components/admin/anilist-search.tsx:1`). An empty list is only ever "AniList
+answered and had no match".
+
+`lib/entities/import.ts:1` — cover re-uploaded to Cloudinary through the safe
+fetcher (never hotlinked), names mapped to name / native_name / aliases, facts
+filled from AniList (format, episodes, chapters, volumes, status, year, studios,
+genres, role), summary left empty for a human, duplicate guard by
+`(type, anilist_id)`.
+
+### 2.4 Contributor suggestions
+
+`lib/entities/suggestions.ts:1` — pending entity, visible only to its proposer and
+admins, five a day counted from rows (not memory), approve makes it active,
+reject deletes it and notifies the contributor with the reason.
+
+### 2.5 Public pages
+
+`app/(site)/topics/[type]/[slug]/page.tsx:1` — server-rendered with
+`revalidate = 300`; header, infobox, summary, body through the sanitiser,
+"Articles about {name}" paginated from `entity_mentions` joined to published posts
+only, "Related" from co-mentions, "Watch on OtakuNaija" when a series is linked,
+JSON-LD (TVSeries / Book / Person / Organization / Event / Thing) plus
+BreadcrumbList, canonical, OG image, `noindex` when thin, 301 when merged, 404
+when hidden or pending. Index with type tabs and search:
+`app/(site)/topics/page.tsx:1`. Sitemap: `app/sitemap.ts` adds active non-thin
+entities only. No existing public URL changed.
+
+Verified in a browser (admin, 1280x800 and 360x740, light and dark): created an
+entity through the hand form, saw "Created.", found it in the admin list, opened
+`/topics/anime/browser-check-…`, confirmed the `<aside>` infobox with `dl/dt/dd`,
+the `TVSeries` JSON-LD, and the search hit on `/topics`. Screenshots in
+`/tmp/shots53` (`entities-*`, `new-*`, `topics-*`, `flow-*.png`).
+
+Unit tests: `tests/entities/entities.test.ts` (13), `tests/entities/anilist.test.ts`
+(7), `tests/entities/authorization.test.ts` (4).
