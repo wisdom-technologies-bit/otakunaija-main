@@ -16,10 +16,21 @@
 
 const AAA_BASE = "https://animeartacademy.com"
 
-/** Teachable affiliate code. Empty string means "links work, sales untracked". */
-export const AAA_AFFCODE = (process.env.NEXT_PUBLIC_AAA_AFFCODE ?? "").trim()
+/** Teachable affiliate code issued in the AAA dashboard for OtakuNaija. */
+const AFFCODE_DEFAULT = "114083_uwvllj8u"
+
+/** Set NEXT_PUBLIC_AAA_AFFCODE to override without touching code. */
+export const AAA_AFFCODE = (process.env.NEXT_PUBLIC_AAA_AFFCODE || AFFCODE_DEFAULT).trim()
 
 export const AAA_HAS_AFFCODE = AAA_AFFCODE.length > 0
+
+/**
+ * The referral link exactly as issued by Anime Art Academy. It is a Teachable
+ * affiliate redirect: it sets the referral cookie, then forwards to their home
+ * page. Used where we want their canonical entry point rather than a deep link.
+ */
+export const AAA_AFFILIATE_REDIRECT =
+  "https://animeartacademy.com/a/aff_3yd8r03v/external?affcode=114083_uwvllj8u"
 
 export type AaaCampaign =
   | "learn-how-to-draw-anime"
@@ -48,7 +59,7 @@ export function aaaUrl(path = "/", { campaign = "learn-how-to-draw-anime", conte
 
 /** Pages on their site that the feature page links to. */
 export const AAA_LINKS = {
-  home: aaaUrl("/", { content: "hero-secondary" }),
+  home: AAA_AFFILIATE_REDIRECT,
   taster: aaaUrl("/p/anime-art-academy-free-taster-course", { content: "free-taster" }),
   premium: aaaUrl("/p/how-to-draw-anime-and-manga-premium", { content: "premium-course" }),
   allCourses: aaaUrl("/l/products", { content: "all-courses" }),

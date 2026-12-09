@@ -4,6 +4,7 @@ import { SiteHeader } from "@/components/site-header"
 import { SiteFooter } from "@/components/site-footer"
 import { ConstructionFigure } from "@/components/partners/anime-art-academy/construction-figure"
 import { MangaStrip } from "@/components/partners/anime-art-academy/manga-strip"
+import { RedPenSlider } from "@/components/partners/anime-art-academy/red-pen-slider"
 import { VideoFacade } from "@/components/partners/anime-art-academy/video-facade"
 import {
   AAA_FACTS,
@@ -439,12 +440,18 @@ export default function LearnHowToDrawAnimePage() {
                       in your own hand, and it stays.
                     </p>
                     <p>
-                      Try the diagram. Switch the construction lines on and off to see what an
-                      instructor is checking before they look at anything else.
+                      The pair below is from their own partner page. On the left is a drawing the way
+                      a student submitted it. Drag the line across and the same drawing comes back
+                      with an instructor&apos;s notes written on it.
                     </p>
                   </div>
 
-                  <ConstructionFigure />
+                  <RedPenSlider
+                    beforeSrc="/partners/anime-art-academy/feedback-before.webp"
+                    afterSrc="/partners/anime-art-academy/feedback-after.webp"
+                    beforeAlt="A student's anime drawing as submitted for feedback"
+                    afterAlt="The same student drawing with an instructor's red-pen corrections and notes on top"
+                  />
                 </div>
               </section>
 
@@ -468,16 +475,26 @@ export default function LearnHowToDrawAnimePage() {
                       is the school speaking for itself, not our summary of it.
                     </p>
                   </div>
-                  <div className="aaa-prose" style={{ marginTop: 0 }}>
-                    <p>
-                      The lessons are not one long lecture. Each topic is a short video, a demonstration
-                      you follow with a pencil in your hand, and then an exercise you submit.
-                    </p>
-                    <p>
-                      That loop, watch, draw, get marked, is the whole method. It is also why the
-                      school can be honest about the taster: the two free lessons show you the loop,
-                      not a sales pitch dressed as a lesson.
-                    </p>
+                  <div>
+                    <div className="aaa-prose" style={{ marginTop: 0 }}>
+                      <p>
+                        The lessons are not one long lecture. Each topic is a short video, a
+                        demonstration you follow with a pencil in your hand, and then an exercise you
+                        submit.
+                      </p>
+                      <p>
+                        That loop, watch, draw, get marked, is the whole method. It is also why the
+                        school can be honest about the taster: the two free lessons show you the loop,
+                        not a sales pitch dressed as a lesson.
+                      </p>
+                      <p>
+                        What an instructor looks at first, before anything else on the page, is the
+                        construction under the drawing. Switch the layers below.
+                      </p>
+                    </div>
+                    <div style={{ marginTop: 24 }}>
+                      <ConstructionFigure />
+                    </div>
                   </div>
                 </div>
 
