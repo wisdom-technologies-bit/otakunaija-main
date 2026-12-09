@@ -2,18 +2,27 @@
  * Broken-link checking.
  *
  * A news site's credibility dies with its links, and a link that worked at
- * publish time can rot silently. This module is the pure part: it collects the
- * external links out of a document and decides, from a status code, whether a
- * link is fine. The fetching lives behind an injected `fetch` so the rules can
- * be tested without the network, and the cron route reuses exactly these.
+ * publish time can rot silently. This is the server half: it decides, from a
+ * status code, whether a link is fine, and it does the fetching through
+ * lib/net/safe-fetch.ts, so the same guard covers this, the image importer and
+ * the submission source fetch. The pure half (finding the links in a document)
+ * is lib/studio/link-extract.ts, which the editor can bundle.
  *
- * Safety: only http(s) is ever fetched, and hosts that resolve to loopback or
- * private ranges are refused before a request is made. A document is
- * contributor-supplied text, so without that guard it would be a way to make
- * the server probe its own network.
+ * Safety: a document is contributor-supplied text, so without that guard a link
+ * would be a way to make the server probe its own network.
  */
 
-export type LinkRef = { href: string; index: number }
+import {
+  isBlockedHostname,
+  isSafeFetchError,
+  safeFetch,
+  type DnsResolver,
+  type SafeFetchTransport,
+} from "@/lib/net/safe-fetch"
+import { isCheckable } from "./link-extract"
+
+export { collectExternalLinks, isCheckable } from "./link-extract"
+export type { JsonNode, LinkRef } from "./link-extract"
 
 export type LinkResult = {
   href: string
@@ -23,111 +32,76 @@ export type LinkResult = {
   reason?: string
 }
 
-export type JsonNode = { type?: string; attrs?: Record<string, unknown>; content?: JsonNode[]; text?: string; marks?: { type?: string; attrs?: Record<string, unknown> }[] }
+export type LinkCheckDeps = {
+  resolver?: DnsResolver
+  transport?: SafeFetchTransport
+  timeoutMs?: number
+}
 
 const MAX_LINKS = 25
 const DEFAULT_TIMEOUT_MS = 8000
+const USER_AGENT = "OtakuNaijaLinkCheck/1.0 (+https://otakunaija.name.ng)"
 
-function isCheckable(href: string): boolean {
-  if (!href) return false
-  const trimmed = href.trim()
-  if (!/^https?:\/\//i.test(trimmed)) return false
-  // Our own pages cannot rot in the same way, and checking them would hammer
-  // the site from its own cron.
-  try {
-    const host = new URL(trimmed).hostname.toLowerCase()
-    if (host === "otakunaija.name.ng" || host.endsWith(".otakunaija.name.ng")) return false
-  } catch {
-    return false
-  }
-  return true
-}
-
-/** Private and loopback destinations, refused before any request is made. */
+/**
+ * Private and loopback destinations, refused before any request is made.
+ *
+ * Kept as a named export because the editor and the tests ask the question, but
+ * the ranges themselves live in lib/net/safe-fetch.ts and nowhere else.
+ */
 export function isPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true
-  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)) return true
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true
-  if (/^169\.254\./.test(host)) return true
-  if (host === "0.0.0.0" || host === "::") return true
-  return false
+  return isBlockedHostname(hostname)
 }
 
-function walk(node: JsonNode, index: number, out: LinkRef[]): void {
-  if (node.type === "text") {
-    for (const mark of node.marks ?? []) {
-      if (mark.type !== "link") continue
-      const href = typeof mark.attrs?.href === "string" ? mark.attrs.href : ""
-      if (isCheckable(href)) out.push({ href: href.trim(), index })
-    }
+/** A refusal, said the way the editor has always said it. */
+function reasonFor(error: unknown): string {
+  if (!isSafeFetchError(error)) return "The site could not be reached."
+  switch (error.code) {
+    case "invalid_url":
+      return "That is not a valid URL."
+    case "unsupported_protocol":
+      return "Only http and https links are checked."
+    case "private_host":
+      return "That link points at a private address."
+    case "credentials":
+      return "That link is not a public web address."
+    case "bad_port":
+      return "That link is not on a public web port."
+    case "timeout":
+      return "The site did not answer in time."
+    default:
+      return "The site could not be reached."
   }
-  for (const child of node.content ?? []) walk(child, index + 1, out)
 }
 
-/** Every distinct external link in the document, in reading order. */
-export function collectExternalLinks(doc: JsonNode): LinkRef[] {
-  const found: LinkRef[] = []
-  walk(doc, 0, found)
-  const seen = new Set<string>()
-  return found.filter((link) => {
-    if (seen.has(link.href)) return false
-    seen.add(link.href)
-    return true
-  })
+async function request(href: string, method: "HEAD" | "GET", deps: LinkCheckDeps): Promise<LinkResult> {
+  try {
+    const response = await safeFetch(href, {
+      method,
+      readBody: false,
+      timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      resolver: deps.resolver,
+      transport: deps.transport,
+      headers: { "user-agent": USER_AGENT },
+    })
+    return { href, status: response.status, ok: response.status >= 200 && response.status < 400 }
+  } catch (error) {
+    return { href, status: 0, ok: false, reason: reasonFor(error) }
+  }
 }
 
 /** `HEAD` first (cheap), `GET` if the server refuses `HEAD`. */
-export async function checkOne(
-  href: string,
-  fetchImpl: typeof fetch = fetch,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-): Promise<LinkResult> {
-  let url: URL
-  try {
-    url = new URL(href)
-  } catch {
-    return { href, status: 0, ok: false, reason: "That is not a valid URL." }
+export async function checkOne(href: string, deps: LinkCheckDeps = {}): Promise<LinkResult> {
+  const head = await request(href, "HEAD", deps)
+  if (head.status === 405 || head.status === 403 || head.status === 501) {
+    return request(href, "GET", deps)
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    return { href, status: 0, ok: false, reason: "Only http and https links are checked." }
-  }
-  if (isPrivateHost(url.hostname)) {
-    return { href, status: 0, ok: false, reason: "That link points at a private address." }
-  }
-
-  const attempt = async (method: "HEAD" | "GET"): Promise<Response> => {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
-    try {
-      return await fetchImpl(url.toString(), {
-        method,
-        redirect: "follow",
-        signal: controller.signal,
-        headers: { "user-agent": "OtakuNaijaLinkCheck/1.0 (+https://otakunaija.name.ng)" },
-      })
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-
-  try {
-    let response = await attempt("HEAD")
-    if (response.status === 405 || response.status === 403 || response.status === 501) {
-      response = await attempt("GET")
-    }
-    const status = response.status
-    return { href, status, ok: status >= 200 && status < 400 }
-  } catch (error) {
-    const aborted = error instanceof Error && error.name === "AbortError"
-    return { href, status: 0, ok: false, reason: aborted ? "The site did not answer in time." : "The site could not be reached." }
-  }
+  return head
 }
 
 /** At most `limit` links, `concurrency` at a time. */
 export async function checkLinks(
   hrefs: string[],
-  options: { fetchImpl?: typeof fetch; timeoutMs?: number; concurrency?: number; limit?: number } = {},
+  options: LinkCheckDeps & { concurrency?: number; limit?: number } = {},
 ): Promise<LinkResult[]> {
   const limit = Math.min(options.limit ?? MAX_LINKS, MAX_LINKS)
   const unique = [...new Set(hrefs.filter(isCheckable))].slice(0, limit)
@@ -138,7 +112,7 @@ export async function checkLinks(
   async function worker() {
     while (cursor < unique.length) {
       const href = unique[cursor++]
-      results.push(await checkOne(href, options.fetchImpl ?? fetch, options.timeoutMs ?? DEFAULT_TIMEOUT_MS))
+      results.push(await checkOne(href, options))
     }
   }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { cleanPastedHtml, planPaste } from "@/lib/studio/smart-paste"
 import { fetchRemoteImage, isBlockedHost, parseImportUrl, IMPORT_MAX_BYTES } from "@/lib/studio/import-image"
+import { fakeTransport, publicDns } from "@/tests/helpers/fake-transport"
 
 /**
  * Prompt 52, 2.3: what a paste means, and what the importer will fetch.
@@ -112,70 +113,82 @@ describe("parseImportUrl", () => {
   })
 })
 
-/** A fetch stand-in that answers with a fixed status, headers and body. */
-function fakeFetch(status: number, body: Uint8Array | null, headers: Record<string, string> = {}): typeof fetch {
-  return (async () =>
-    new Response(body ? new Blob([body as unknown as BlobPart]) : null, { status, headers })) as unknown as typeof fetch
-}
-
 const PNG_BYTES = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
 ])
 
 describe("fetchRemoteImage", () => {
   it("accepts real PNG bytes", async () => {
-    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), fakeFetch(200, PNG_BYTES))
+    const { transport } = fakeTransport(() => ({ status: 200, body: PNG_BYTES }))
+    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), { resolver: publicDns, transport })
     expect(result.ok).toBe(true)
     if (result.ok) expect(result.ext).toBe("png")
   })
 
   it("refuses a page that is not an image", async () => {
-    const html = new TextEncoder().encode("<!doctype html><html><body>not an image at all</body></html>")
-    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), fakeFetch(200, html))
+    const { transport } = fakeTransport(() => ({
+      status: 200,
+      body: "<!doctype html><html><body>not an image at all</body></html>",
+    }))
+    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), { resolver: publicDns, transport })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.status).toBe(415)
   })
 
   it("refuses an oversized file from its declared length", async () => {
-    const result = await fetchRemoteImage(
-      new URL("https://images.example.com/a.png"),
-      fakeFetch(200, PNG_BYTES, { "content-length": String(IMPORT_MAX_BYTES + 1) }),
-    )
+    const { transport } = fakeTransport(() => ({
+      status: 200,
+      headers: { "content-length": String(IMPORT_MAX_BYTES + 1) },
+      body: PNG_BYTES,
+    }))
+    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), { resolver: publicDns, transport })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.status).toBe(413)
   })
 
   it("follows a redirect to a public host", async () => {
-    let call = 0
-    const impl = (async () => {
-      call += 1
-      if (call === 1) return new Response(null, { status: 302, headers: { location: "https://cdn.example.com/b.png" } })
-      return new Response(new Blob([PNG_BYTES as unknown as BlobPart]), { status: 200 })
-    }) as unknown as typeof fetch
-    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), impl)
+    const { transport } = fakeTransport((call) =>
+      call.url === "https://images.example.com/a.png"
+        ? { status: 302, headers: { location: "https://cdn.example.com/b.png" } }
+        : { status: 200, body: PNG_BYTES },
+    )
+    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), { resolver: publicDns, transport })
     expect(result.ok).toBe(true)
   })
 
   it("refuses a redirect into a private address", async () => {
-    const impl = (async () =>
-      new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data" } })) as unknown as typeof fetch
-    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), impl)
+    const { transport } = fakeTransport(() => ({
+      status: 302,
+      headers: { location: "http://169.254.169.254/latest/meta-data" },
+    }))
+    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), { resolver: publicDns, transport })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.status).toBe(400)
+  })
+
+  it("refuses a hostname that resolves to a private address", async () => {
+    const { transport, calls } = fakeTransport(() => ({ status: 200, body: PNG_BYTES }))
+    const resolver = async () => [{ address: "10.0.0.5", family: 4 }]
+    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), { resolver, transport })
+    expect(calls).toHaveLength(0)
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.status).toBe(400)
   })
 
   it("gives up on a redirect loop", async () => {
-    const impl = (async () =>
-      new Response(null, { status: 302, headers: { location: "https://images.example.com/a.png" } })) as unknown as typeof fetch
-    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), impl)
+    const { transport } = fakeTransport(() => ({
+      status: 302,
+      headers: { location: "https://images.example.com/a.png" },
+    }))
+    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), { resolver: publicDns, transport })
     expect(result.ok).toBe(false)
   })
 
   it("reports a failed request without throwing", async () => {
-    const impl = (async () => {
+    const transport = async () => {
       throw new Error("boom")
-    }) as unknown as typeof fetch
-    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), impl)
+    }
+    const result = await fetchRemoteImage(new URL("https://images.example.com/a.png"), { resolver: publicDns, transport })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.status).toBe(502)
   })

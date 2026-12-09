@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
 import { fetchSourceText, htmlToText, isFetchableSourceUrl } from "./source-fetch"
+import { fakeTransport, publicDns } from "@/tests/helpers/fake-transport"
 
 describe("isFetchableSourceUrl", () => {
   it("accepts a normal public https URL", () => {
@@ -40,45 +41,65 @@ describe("htmlToText", () => {
 
 describe("fetchSourceText", () => {
   it("never fetches a private host", async () => {
-    const fetchImpl = vi.fn()
-    const result = await fetchSourceText("http://169.254.169.254/latest", { fetchImpl })
+    const { transport, calls } = fakeTransport(() => ({ status: 200, body: "secret" }))
+    const result = await fetchSourceText("http://169.254.169.254/latest", { resolver: publicDns, transport })
     expect(result).toEqual({ ok: false, reason: "private_host" })
-    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(0)
+  })
+
+  it("refuses a hostname that resolves to a private address", async () => {
+    const { transport, calls } = fakeTransport(() => ({ status: 200, body: "secret" }))
+    const resolver = async () => [{ address: "127.0.0.1", family: 4 }]
+    const result = await fetchSourceText("https://looks-public.example/a", { resolver, transport })
+    expect(result).toEqual({ ok: false, reason: "private_host" })
+    expect(calls).toHaveLength(0)
   })
 
   it("re-checks the host after a redirect", async () => {
-    const fetchImpl = vi.fn(async () => ({
-      ok: true,
-      url: "http://127.0.0.1/internal",
-      headers: new Headers({ "content-type": "text/html" }),
-      body: null,
-      text: async () => "<p>secret</p>",
-    })) as unknown as typeof fetch
-    const result = await fetchSourceText("https://example.com/a", { fetchImpl })
+    const { transport, calls } = fakeTransport(() => ({
+      status: 302,
+      headers: { location: "http://127.0.0.1/internal" },
+    }))
+    const result = await fetchSourceText("https://example.com/a", { resolver: publicDns, transport })
     expect(result).toEqual({ ok: false, reason: "private_host" })
+    expect(calls).toHaveLength(1)
   })
 
   it("reads and reduces a normal page", async () => {
-    const fetchImpl = vi.fn(async () => ({
-      ok: true,
-      url: "https://example.com/a",
-      headers: new Headers({ "content-type": "text/html; charset=utf-8" }),
-      body: null,
-      text: async () => "<p>The studio announced season two.</p>",
-    })) as unknown as typeof fetch
-    const result = await fetchSourceText("https://example.com/a", { fetchImpl })
+    const { transport } = fakeTransport(() => ({
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+      body: "<p>The studio announced season two.</p>",
+    }))
+    const result = await fetchSourceText("https://example.com/a", { resolver: publicDns, transport })
     expect(result).toMatchObject({ ok: true, text: "The studio announced season two." })
   })
 
   it("reports an HTTP error without throwing", async () => {
-    const fetchImpl = vi.fn(async () => ({
+    const { transport } = fakeTransport(() => ({ status: 404 }))
+    expect(await fetchSourceText("https://example.com/a", { resolver: publicDns, transport })).toEqual({
       ok: false,
-      status: 404,
-      url: "https://example.com/a",
-      headers: new Headers(),
-      body: null,
-      text: async () => "",
-    })) as unknown as typeof fetch
-    expect(await fetchSourceText("https://example.com/a", { fetchImpl })).toEqual({ ok: false, reason: "http_error" })
+      reason: "http_error",
+    })
+  })
+
+  it("refuses a body that is too large", async () => {
+    const chunk = new Uint8Array(1024)
+    const { transport } = fakeTransport(() => ({
+      status: 200,
+      headers: { "content-type": "text/html" },
+      chunks: Array.from({ length: 300 }, () => chunk),
+    }))
+    expect(await fetchSourceText("https://example.com/big", { resolver: publicDns, transport })).toEqual({
+      ok: false,
+      reason: "too_large",
+    })
+  })
+
+  it("turns a stalled body into a timeout", async () => {
+    const { transport } = fakeTransport(() => ({ status: 200, stall: true }))
+    expect(
+      await fetchSourceText("https://slow.example/a", { resolver: publicDns, transport, timeoutMs: 10 }),
+    ).toEqual({ ok: false, reason: "timeout" })
   })
 })

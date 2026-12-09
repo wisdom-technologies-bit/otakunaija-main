@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest"
 import { checkLinks, checkOne, collectExternalLinks, isPrivateHost } from "@/lib/studio/link-check"
+import { fakeTransport, publicDns } from "@/tests/helpers/fake-transport"
 
 /**
- * The link checker's rules, with `fetch` injected: no network in the suite.
+ * The link checker's rules, with the resolver and transport injected: no DNS
+ * and no network in the suite. The SSRF ranges themselves are tested in
+ * lib/net/safe-fetch.test.ts, where they now live.
  */
 function doc(...hrefs: (string | null)[]) {
   return {
@@ -49,46 +52,52 @@ describe("isPrivateHost", () => {
 
 describe("checkOne", () => {
   it("treats 2xx and 3xx as fine", async () => {
-    const fetchImpl = (async () => new Response(null, { status: 301 })) as unknown as typeof fetch
-    expect((await checkOne("https://example.com/a", fetchImpl)).ok).toBe(true)
+    const { transport } = fakeTransport((call) =>
+      call.url === "https://example.com/a"
+        ? { status: 301, headers: { location: "https://example.com/b" } }
+        : { status: 200 },
+    )
+    expect((await checkOne("https://example.com/a", { resolver: publicDns, transport })).ok).toBe(true)
   })
 
   it("reports a 404 as broken", async () => {
-    const fetchImpl = (async () => new Response(null, { status: 404 })) as unknown as typeof fetch
-    const result = await checkOne("https://example.com/gone", fetchImpl)
+    const { transport } = fakeTransport(() => ({ status: 404 }))
+    const result = await checkOne("https://example.com/gone", { resolver: publicDns, transport })
     expect(result).toMatchObject({ ok: false, status: 404 })
   })
 
   it("retries with GET when HEAD is refused", async () => {
-    const methods: string[] = []
-    const fetchImpl = (async (_url: string, init?: RequestInit) => {
-      methods.push(String(init?.method))
-      return new Response(null, { status: init?.method === "HEAD" ? 405 : 200 })
-    }) as unknown as typeof fetch
-    const result = await checkOne("https://example.com/head-shy", fetchImpl)
-    expect(methods).toEqual(["HEAD", "GET"])
+    const { transport, calls } = fakeTransport((call) => ({
+      status: call.method === "HEAD" ? 405 : 200,
+    }))
+    const result = await checkOne("https://example.com/head-shy", { resolver: publicDns, transport })
+    expect(calls.map((call) => call.method)).toEqual(["HEAD", "GET"])
     expect(result.ok).toBe(true)
   })
 
   it("never requests a private address", async () => {
-    let called = false
-    const fetchImpl = (async () => {
-      called = true
-      return new Response(null, { status: 200 })
-    }) as unknown as typeof fetch
-    const result = await checkOne("http://127.0.0.1:5432/", fetchImpl)
-    expect(called).toBe(false)
+    const { transport, calls } = fakeTransport(() => ({ status: 200 }))
+    const result = await checkOne("http://127.0.0.1:5432/", { resolver: publicDns, transport })
+    expect(calls).toHaveLength(0)
+    expect(result.ok).toBe(false)
+    expect(result.reason).toMatch(/private/)
+  })
+
+  it("refuses a hostname that resolves to a private address", async () => {
+    const { transport, calls } = fakeTransport(() => ({ status: 200 }))
+    const resolver = async () => [{ address: "10.0.0.5", family: 4 }]
+    const result = await checkOne("https://internal.example/a", { resolver, transport })
+    expect(calls).toHaveLength(0)
     expect(result.ok).toBe(false)
     expect(result.reason).toMatch(/private/)
   })
 
   it("turns a timeout into a reason, not a throw", async () => {
-    const fetchImpl = (async () => {
-      const error = new Error("aborted")
-      error.name = "AbortError"
-      throw error
-    }) as unknown as typeof fetch
-    const result = await checkOne("https://slow.example.com", fetchImpl, 10)
+    const transport = async () => {
+      await new Promise<never>(() => {})
+      throw new Error("unreachable")
+    }
+    const result = await checkOne("https://slow.example.com", { resolver: publicDns, transport, timeoutMs: 10 })
     expect(result).toMatchObject({ ok: false, status: 0 })
     expect(result.reason).toMatch(/in time/)
   })
@@ -96,10 +105,10 @@ describe("checkOne", () => {
 
 describe("checkLinks", () => {
   it("keeps reading order and caps the number of links", async () => {
-    const fetchImpl = (async (url: string) =>
-      new Response(null, { status: url.endsWith("/bad") ? 500 : 200 })) as unknown as typeof fetch
+    const { transport } = fakeTransport((call) => ({ status: call.url.endsWith("/bad") ? 500 : 200 }))
     const results = await checkLinks(["https://a.example/1", "https://a.example/bad", "https://a.example/3"], {
-      fetchImpl,
+      resolver: publicDns,
+      transport,
       limit: 2,
     })
     expect(results.map((result) => result.href)).toEqual(["https://a.example/1", "https://a.example/bad"])
