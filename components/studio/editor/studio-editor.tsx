@@ -55,6 +55,7 @@ import { TagInput } from "./tag-input"
 import { SlashMenu } from "./slash-menu"
 import { ConflictDialog } from "./conflict-dialog"
 import { OutlinePanel } from "./outline-panel"
+import { collectExternalLinks, type LinkResult } from "@/lib/studio/link-check"
 import { cleanPastedHtml, importRemoteImage, planPaste } from "@/lib/studio/smart-paste"
 import { useTabLock } from "./use-tab-lock"
 import { clearSnapshot, readSnapshot, shouldOfferRecovery, snapshotKey, writeSnapshot, writeSnapshotSync } from "@/lib/studio/local-store"
@@ -578,6 +579,12 @@ export function StudioEditor(props: StudioEditorProps) {
 
   const blocking = report?.blocking.length ?? 0
 
+  /** External links in the document, for the "check links" button. */
+  const externalLinks = useMemo(
+    () => collectExternalLinks(doc as never).map((link) => link.href),
+    [doc],
+  )
+
   /**
    * Executes a registry action. Every branch is a single ProseMirror
    * transaction, so one undo puts the document back exactly as it was.
@@ -873,7 +880,12 @@ export function StudioEditor(props: StudioEditorProps) {
           aria-label="Preview and checks"
         >
           {pane === "checks" ? (
-            <ChecksPanel report={report} role={role} onLocate={(locate) => locateNode(editor, locate)} />
+            <ChecksPanel
+              report={report}
+              role={role}
+              onLocate={(locate) => locateNode(editor, locate)}
+              links={externalLinks}
+            />
           ) : null}
 
           {pane === "history" ? (
@@ -1237,11 +1249,33 @@ function ChecksPanel({
   report,
   role,
   onLocate,
+  links,
 }: {
   report: CheckReport | null
   role: "contributor" | "admin"
   onLocate: (locate?: number) => void
+  links: string[]
 }) {
+  const [linkResults, setLinkResults] = useState<LinkResult[] | null>(null)
+  const [linkState, setLinkState] = useState<"idle" | "running" | "error">("idle")
+
+  const checkLinks = async () => {
+    setLinkState("running")
+    try {
+      const response = await fetch("/api/studio/link-check", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ urls: links }),
+      })
+      if (!response.ok) throw new Error("failed")
+      const body = (await response.json()) as { results?: LinkResult[] }
+      setLinkResults(body.results ?? [])
+      setLinkState("idle")
+    } catch {
+      setLinkState("error")
+    }
+  }
+
   if (!report) return <p className="text-sm text-muted-foreground">Running the checks…</p>
 
   const groups: { severity: "block" | "warn" | "info"; title: string }[] = [
@@ -1287,6 +1321,39 @@ function ChecksPanel({
           </section>
         )
       })}
+
+      <section>
+        <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Links</h3>
+        {links.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No outside links to check yet.</p>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={checkLinks}
+              disabled={linkState === "running"}
+              className="studio-tap rounded-md border border-border px-2.5 py-1.5 text-sm disabled:opacity-60"
+            >
+              {linkState === "running" ? "Checking…" : `Check ${links.length} link${links.length === 1 ? "" : "s"}`}
+            </button>
+            {linkState === "error" ? (
+              <p className="mt-2 text-sm text-muted-foreground">The check could not run. Try again in a moment.</p>
+            ) : null}
+            {linkResults ? (
+              <ul className="mt-2 space-y-1.5">
+                {linkResults.map((result) => (
+                  <li key={result.href} className="text-sm">
+                    <span className={result.ok ? "text-muted-foreground" : "font-medium text-red-600"}>
+                      {result.ok ? `OK (${result.status})` : (result.reason ?? `Broken (${result.status})`)}
+                    </span>{" "}
+                    <span className="break-all opacity-80">{result.href}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        )}
+      </section>
     </div>
   )
 }

@@ -57,3 +57,20 @@ CREATE INDEX IF NOT EXISTS studio_media_assets_recent_idx
 
 CREATE INDEX IF NOT EXISTS studio_media_assets_contributor_idx
   ON studio_media_assets (contributor_id);
+
+-- ---------------------------------------------------------------------------
+-- 3.2  Broken-link sweep results, written by the nightly cron.
+--      One row per article and URL, replaced on every check.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS studio_link_checks (
+  id         bigserial PRIMARY KEY,
+  post_id    bigint NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  url        text NOT NULL,
+  status     integer NOT NULL,
+  ok         boolean NOT NULL,
+  checked_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (post_id, url)
+);
+
+CREATE INDEX IF NOT EXISTS studio_link_checks_broken_idx
+  ON studio_link_checks (ok, checked_at DESC);

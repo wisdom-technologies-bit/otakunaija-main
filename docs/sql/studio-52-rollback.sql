@@ -12,4 +12,8 @@ DROP INDEX IF EXISTS studio_media_assets_contributor_idx;
 DROP INDEX IF EXISTS studio_media_assets_recent_idx;
 DROP TABLE IF EXISTS studio_media_assets;
 
+-- 3.2 broken-link results.
+DROP INDEX IF EXISTS studio_link_checks_broken_idx;
+DROP TABLE IF EXISTS studio_link_checks;
+
 COMMIT;
