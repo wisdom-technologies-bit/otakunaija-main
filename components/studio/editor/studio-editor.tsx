@@ -53,6 +53,7 @@ import { Modal } from "@/components/studio/ui/modal"
 import { TagInput } from "./tag-input"
 import { SlashMenu } from "./slash-menu"
 import { ConflictDialog } from "./conflict-dialog"
+import { cleanPastedHtml, importRemoteImage, planPaste } from "@/lib/studio/smart-paste"
 import { useTabLock } from "./use-tab-lock"
 import { clearSnapshot, readSnapshot, shouldOfferRecovery, snapshotKey, writeSnapshot, writeSnapshotSync } from "@/lib/studio/local-store"
 import type { BlockAction } from "@/lib/studio/blocks"
@@ -195,6 +196,34 @@ export function StudioEditor(props: StudioEditorProps) {
   const [submitting, setSubmitting] = useState(false)
   const chrome = useStudioChrome()
   const [inlineImage, setInlineImage] = useState<StudioImageValue | null>(null)
+  const [pasteNotice, setPasteNotice] = useState<string>("")
+
+  /**
+   * A pasted image URL becomes an asset we host, then the ordinary image dialog
+   * opens on it: alt text and credit are still required before it can be
+   * inserted, so a paste never skips the accessibility gate.
+   */
+  const importPastedImage = useCallback(async (url: string) => {
+    setPasteNotice("Importing that image…")
+    const result = await importRemoteImage(url)
+    if (!result.ok) {
+      setPasteNotice(result.error)
+      return
+    }
+    setPasteNotice("")
+    setInlineImage({
+      src: result.asset.url,
+      alt: "",
+      credit: "",
+      caption: "",
+      width: result.asset.width,
+      height: result.asset.height,
+      assetId: result.asset.publicId,
+      focalX: 50,
+      focalY: 50,
+    })
+    setImageDialogOpen(true)
+  }, [])
   const [imageDialogOpen, setImageDialogOpen] = useState(false)
   const [slashAnchor, setSlashAnchor] = useState<{ top: number; left: number } | null>(null)
   const [embedDialogOpen, setEmbedDialogOpen] = useState(false)
@@ -222,6 +251,25 @@ export function StudioEditor(props: StudioEditorProps) {
     editable: !readOnly && !blocked,
     immediatelyRender: false,
     editorProps: {
+      // Word and Docs paste their own stylesheet with the text; reduce it to the
+      // structure the article schema knows before ProseMirror parses it.
+      transformPastedHTML: (html) => cleanPastedHtml(html),
+      handlePaste: (view, event) => {
+        const text = event.clipboardData?.getData("text/plain") ?? ""
+        if (!text) return false
+        const { from, to } = view.state.selection
+        const plan = planPaste(text, from !== to)
+        if (plan.kind === "link-selection") {
+          const href = plan.url
+          editor?.chain().focus().extendMarkRange("link").setLink({ href }).run()
+          return true
+        }
+        if (plan.kind === "import-image") {
+          void importPastedImage(plan.url)
+          return true
+        }
+        return false
+      },
       attributes: {
         class:
           "studio-prose prose-anime prose prose-invert max-w-none prose-sm md:prose-base focus:outline-none min-h-[50vh]",
@@ -732,6 +780,15 @@ export function StudioEditor(props: StudioEditorProps) {
           refocusEditor()
         }}
       />
+
+      {pasteNotice ? (
+        <div className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-xs">
+          <span>{pasteNotice}</span>
+          <button type="button" onClick={() => setPasteNotice("")} className="studio-tap rounded border border-border px-2 py-1">
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       {recovered ? (
         <div className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-orange-500/40 bg-orange-500/10 px-3 py-2 text-xs">
