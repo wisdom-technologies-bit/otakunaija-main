@@ -31,11 +31,25 @@ export function Modal({
   const ref = useRef<HTMLDialogElement | null>(null)
   const titleId = `modal-title-${title.replace(/\W+/g, "-").toLowerCase()}`
 
+  const opener = useRef<HTMLElement | null>(null)
+
   useEffect(() => {
     const dialog = ref.current
     if (!dialog) return
-    if (open && !dialog.open) dialog.showModal()
-    if (!open && dialog.open) dialog.close()
+    if (open && !dialog.open) {
+      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      dialog.showModal()
+    }
+    if (!open && dialog.open) {
+      dialog.close()
+      // Closing a native dialog restores focus to the opener, but the browser
+      // does it without a focus event ProseMirror can see, so a writer who just
+      // answered the conflict dialog types into a document that silently
+      // ignores every keystroke. Re-focusing in the next frame is what makes the
+      // editor accept input again.
+      const target = opener.current
+      requestAnimationFrame(() => target?.focus())
+    }
   }, [open])
 
   useEffect(() => {

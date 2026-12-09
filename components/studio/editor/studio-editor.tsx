@@ -52,11 +52,15 @@ import { ImageUploader, type StudioImageValue } from "@/components/studio/media/
 import { Modal } from "@/components/studio/ui/modal"
 import { TagInput } from "./tag-input"
 import { SlashMenu } from "./slash-menu"
+import { ConflictDialog } from "./conflict-dialog"
+import { useTabLock } from "./use-tab-lock"
+import { clearSnapshot, readSnapshot, shouldOfferRecovery, snapshotKey, writeSnapshot, writeSnapshotSync } from "@/lib/studio/local-store"
 import type { BlockAction } from "@/lib/studio/blocks"
 import { automaticReadTime, resolveReadTime, MAX_OVERRIDE, MIN_OVERRIDE } from "@/lib/studio/read-time"
 import { useStudioChrome } from "@/components/studio/studio-shell"
+import type { StudioConflictCopy } from "@/app/actions/studio-editor"
 
-type SaveState = "idle" | "saving" | "saved" | "error"
+type SaveState = "idle" | "saving" | "saved" | "error" | "offline"
 
 export type StudioEditorProps = {
   /** draft id (contributor submission) or post id (admin). */
@@ -94,12 +98,18 @@ export type StudioEditorProps = {
    */
   topOffsetClass?: string
   /** Server actions, passed in so the same component serves both roles. */
-  onSave: (payload: StudioEditorPayload) => Promise<{
+  onSave: (
+    payload: StudioEditorPayload,
+    base: { version: number | null; hash: string | null },
+  ) => Promise<{
     ok: boolean
     message: string
     savedAt?: number
     wordCount?: number
     locate?: number
+    version?: number
+    hash?: string
+    conflict?: StudioConflictCopy
   }>
   onSubmit?: (
     payload: StudioEditorPayload,
@@ -110,6 +120,16 @@ export type StudioEditorProps = {
   /** Classic editor escape hatch, kept for one release. */
   classicHref: string
   submitLabel?: string
+  /** Who owns this draft, for the on-device snapshot key. */
+  storageOwner?: string | number | null
+  /**
+   * The row version at render time. Without it the first save after a page load
+   * carries no base version and cannot notice that another tab or device wrote
+   * in between, which is exactly the write the guard exists to catch.
+   */
+  initialVersion?: number | null
+  /** Admin posts: the stored document's fingerprint, for the same reason. */
+  initialHash?: string | null
 }
 
 export type StudioEditorMeta = StudioEditorProps["initialMeta"]
@@ -152,11 +172,14 @@ export type StudioEditorPayload = {
   trending?: boolean
 }
 
-const AUTOSAVE_MS = 2000
-const LOCAL_KEY = "studio:recovery"
+/** Local snapshot debounce. Cheap, so it can be short. */
+const LOCAL_DEBOUNCE_MS = 300
+/** Server sync while the writer keeps typing. */
+const SERVER_SYNC_MS = 5000
 
 export function StudioEditor(props: StudioEditorProps) {
-  const { id, role, initialDoc, initialMeta, readOnly, categories, onSave, onSubmit, classicHref } = props
+  const { id, role, initialDoc, initialMeta, readOnly, categories, onSave, onSubmit, classicHref, initialVersion, initialHash } =
+    props
 
   const [meta, setMeta] = useState(initialMeta)
   const [saveState, setSaveState] = useState<SaveState>("idle")
@@ -168,19 +191,35 @@ export function StudioEditor(props: StudioEditorProps) {
   // allowed must submit without the writer rewriting them.
   const [doc, setDoc] = useState<StudioDoc>(() => (normalizeStoredDoc(initialDoc) as StudioDoc) ?? emptyDoc())
   const [recovered, setRecovered] = useState<StudioDoc | null>(null)
+  const [recoveredMeta, setRecoveredMeta] = useState<StudioEditorMeta | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const chrome = useStudioChrome()
   const [inlineImage, setInlineImage] = useState<StudioImageValue | null>(null)
   const [imageDialogOpen, setImageDialogOpen] = useState(false)
   const [slashAnchor, setSlashAnchor] = useState<{ top: number; left: number } | null>(null)
   const [embedDialogOpen, setEmbedDialogOpen] = useState(false)
+  const [conflict, setConflict] = useState<StudioConflictCopy | null>(null)
+  const [offline, setOffline] = useState(false)
   const dirty = useRef(false)
   const timer = useRef<number | null>(null)
+  const localTimer = useRef<number | null>(null)
+  // Optimistic concurrency: the version (contributor) or document hash (admin)
+  // this tab last read. Every save builds on it, so a stale tab gets a 409.
+  const canvasRef = useRef<HTMLDivElement | null>(null)
+  const baseVersion = useRef<number | null>(initialVersion ?? null)
+  const baseHash = useRef<string | null>(initialHash ?? null)
+  const retryDelay = useRef(0)
+  // Two saves from THIS tab must not race: the second would carry the same base
+  // version as the first and get a 409 against its own sibling. Blur, the timer
+  // and the online event can all fire within a few hundred milliseconds.
+  const inFlight = useRef(false)
+  const key = snapshotKey(role, id, props.storageOwner ?? null)
+  const { blocked, takeover } = useTabLock(key, !readOnly)
 
   const editor = useEditor({
     extensions: studioExtensions,
     content: ((normalizeStoredDoc(initialDoc) as StudioDoc) ?? emptyDoc()) as never,
-    editable: !readOnly,
+    editable: !readOnly && !blocked,
     immediatelyRender: false,
     editorProps: {
       attributes: {
@@ -211,6 +250,21 @@ export function StudioEditor(props: StudioEditorProps) {
       }
     },
   })
+  /**
+   * Puts the caret back in the document after a dialog closes.
+   *
+   * Closing a native <dialog> over a contenteditable leaves Chromium routing
+   * keystrokes nowhere: `document.activeElement` is the editor, the editor looks
+   * focused, and every keystroke is dropped until focus moves through a real
+   * element. Focusing the canvas first and the editor in the next frame is what
+   * restores typing (verified in scripts/studio/autosave-check.mjs).
+   */
+  const refocusEditor = () => {
+    requestAnimationFrame(() => {
+      canvasRef.current?.focus()
+      requestAnimationFrame(() => editor?.commands.focus())
+    })
+  }
 
   const payload = useCallback(
     (current: StudioDoc): StudioEditorPayload => ({
@@ -236,48 +290,67 @@ export function StudioEditor(props: StudioEditorProps) {
   const save = useCallback(
     async (current: StudioDoc) => {
       if (readOnly) return
+      if (inFlight.current) return
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setOffline(true)
+        setSaveState("offline")
+        void writeSnapshot(key, { doc: current, meta, at: Date.now(), baseVersion: baseVersion.current })
+        return
+      }
       setSaveState("saving")
+      inFlight.current = true
       try {
-        const result = await onSave(payload(current))
+        const result = await onSave(payload(current), { version: baseVersion.current, hash: baseHash.current })
         if (result.ok) {
           setSaveState("saved")
           setMessage(result.savedAt ? `Saved ${new Date(result.savedAt).toLocaleTimeString()}` : "Saved")
           dirty.current = false
-          try {
-            window.localStorage.removeItem(`${LOCAL_KEY}:${role}:${id}`)
-          } catch {
-            /* private mode: nothing to clear */
-          }
+          retryDelay.current = 0
+          setOffline(false)
+          if (typeof result.version === "number") baseVersion.current = result.version
+          if (typeof result.hash === "string") baseHash.current = result.hash
+          void clearSnapshot(key)
+        } else if (result.conflict) {
+          // Never a silent overwrite: ask.
+          setConflict(result.conflict)
+          setSaveState("error")
+          setMessage(result.message)
+          void writeSnapshot(key, { doc: current, meta, at: Date.now(), baseVersion: baseVersion.current })
         } else {
           setSaveState("error")
           setMessage(result.message)
+          void writeSnapshot(key, { doc: current, meta, at: Date.now(), baseVersion: baseVersion.current })
           if (result.locate !== undefined) {
             setPane("write")
             locateNode(editor, result.locate)
           }
         }
       } catch {
-        setSaveState("error")
-        setMessage("Could not reach the server. Your words are kept on this device.")
-        try {
-          window.localStorage.setItem(
-            `${LOCAL_KEY}:${role}:${id}`,
-            JSON.stringify({ doc: current, at: Date.now() }),
-          )
-        } catch {
-          /* ignore */
-        }
+        // Offline, or the server fell over: the words are on this device and the
+        // next successful sync clears the snapshot.
+        setSaveState("offline")
+        setMessage("Offline: saved on this device")
+        void writeSnapshot(key, { doc: current, meta, at: Date.now(), baseVersion: baseVersion.current })
+        // Back off, so a dead network is not hammered every five seconds.
+        retryDelay.current = Math.min(retryDelay.current === 0 ? 2000 : retryDelay.current * 2, 30_000)
+      } finally {
+        inFlight.current = false
       }
     },
-    [id, onSave, payload, readOnly, role],
+    [editor, key, meta, onSave, payload, readOnly],
   )
 
   const scheduleSave = useCallback(
     (current: StudioDoc) => {
+      // Local first: a 300 ms snapshot costs nothing and survives a crash.
+      if (localTimer.current) window.clearTimeout(localTimer.current)
+      localTimer.current = window.setTimeout(() => {
+        void writeSnapshot(key, { doc: current, meta, at: Date.now(), baseVersion: baseVersion.current })
+      }, LOCAL_DEBOUNCE_MS)
       if (timer.current) window.clearTimeout(timer.current)
-      timer.current = window.setTimeout(() => void save(current), AUTOSAVE_MS)
+      timer.current = window.setTimeout(() => void save(current), SERVER_SYNC_MS)
     },
-    [save],
+    [key, meta, save],
   )
 
   // The latest document, for effects that fire outside the editor's onUpdate.
@@ -309,6 +382,11 @@ export function StudioEditor(props: StudioEditorProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // A read-only tab is read-only for real: the contenteditable follows the lock.
+  useEffect(() => {
+    editor?.setEditable(!readOnly && !blocked)
+  }, [blocked, editor, readOnly])
+
   // Checks run on every pause in typing, not on every keystroke.
   useEffect(() => {
     const checkMeta: CheckMeta = {
@@ -328,33 +406,98 @@ export function StudioEditor(props: StudioEditorProps) {
 
   // Offer a crashed session's words back instead of applying them silently.
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(`${LOCAL_KEY}:${role}:${id}`)
-      if (!raw) return
-      const parsed = JSON.parse(raw) as { doc?: StudioDoc; at?: number }
-      if (parsed?.doc) setRecovered(parsed.doc)
-    } catch {
-      /* ignore */
+    let cancelled = false
+    void (async () => {
+      const snapshot = await readSnapshot(key)
+      if (cancelled) return
+      if (shouldOfferRecovery(snapshot, null)) {
+        setRecovered((snapshot?.doc as StudioDoc) ?? null)
+        setRecoveredMeta((snapshot?.meta as typeof meta) ?? null)
+      }
+    })()
+    return () => {
+      cancelled = true
     }
-  }, [id, role])
+    // Only on mount for this draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
 
-  // Save on the way out, and warn before leaving with unsaved work.
+  // Sync while typing: every few seconds if anything changed. A stale tab that
+  // hears nothing also stops saving, because the other tab holds the draft.
+  useEffect(() => {
+    if (readOnly) return
+    const interval = window.setInterval(() => {
+      if (!dirty.current || blocked || !editor) return
+      void save(editor.getJSON() as StudioDoc)
+    }, SERVER_SYNC_MS)
+    return () => window.clearInterval(interval)
+  }, [blocked, editor, readOnly, save])
+
+  // Save on blur, when the tab is hidden, and on the way out.
   useEffect(() => {
     const flush = () => {
-      if (dirty.current && editor) void save(editor.getJSON() as StudioDoc)
+      if (!dirty.current || !editor) return
+      void save(editor.getJSON() as StudioDoc)
+    }
+    // pagehide cannot wait for a network round trip, so the snapshot is written
+    // synchronously there; the next open offers it back.
+    const flushSync = () => {
+      if (!dirty.current || !editor) return
+      const current = editor.getJSON() as StudioDoc
+      writeSnapshotSync(key, {
+        doc: current,
+        meta,
+        at: Date.now(),
+        baseVersion: baseVersion.current,
+      })
+      // A server action cannot be sent with keepalive, so the last save goes to
+      // the beacon route, which runs the same validation and version guard.
+      if (role === "contributor" && id > 0 && typeof navigator !== "undefined" && navigator.sendBeacon) {
+        try {
+          const body = JSON.stringify({ id, baseVersion: baseVersion.current, payload: payload(current) })
+          navigator.sendBeacon("/api/studio/draft-beacon", new Blob([body], { type: "application/json" }))
+        } catch {
+          /* the snapshot above is the fallback */
+        }
+      }
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        flushSync()
+        flush()
+      }
     }
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (!dirty.current) return
+      flushSync()
       event.preventDefault()
       event.returnValue = ""
     }
-    window.addEventListener("pagehide", flush)
-    window.addEventListener("beforeunload", beforeUnload)
-    return () => {
-      window.removeEventListener("pagehide", flush)
-      window.removeEventListener("beforeunload", beforeUnload)
+    const onOnline = () => {
+      setOffline(false)
+      retryDelay.current = 0
+      flush()
     }
-  }, [editor, save])
+    const onOffline = () => {
+      setOffline(true)
+      setSaveState("offline")
+      setMessage("Offline: saved on this device")
+    }
+    window.addEventListener("blur", flush)
+    document.addEventListener("visibilitychange", onVisibility)
+    window.addEventListener("pagehide", flushSync)
+    window.addEventListener("beforeunload", beforeUnload)
+    window.addEventListener("online", onOnline)
+    window.addEventListener("offline", onOffline)
+    return () => {
+      window.removeEventListener("blur", flush)
+      document.removeEventListener("visibilitychange", onVisibility)
+      window.removeEventListener("pagehide", flushSync)
+      window.removeEventListener("beforeunload", beforeUnload)
+      window.removeEventListener("online", onOnline)
+      window.removeEventListener("offline", onOffline)
+    }
+  }, [editor, id, key, meta, payload, role, save])
 
   const wordCount = useMemo(() => {
     const text = JSON.stringify(doc).replace(/"(type|attrs|text|marks|content|level|kind|label|provider|id|src|alt|credit|caption|items|url|index)":/g, " ")
@@ -529,9 +672,66 @@ export function StudioEditor(props: StudioEditorProps) {
               <Icon className="h-3.5 w-3.5" aria-hidden="true" /> {label}
             </button>
           ))}
-          <span className="ml-auto shrink-0 self-center pr-2 text-[11px] text-muted-foreground">{wordCount} words</span>
+          {offline ? (
+            <span className="ml-auto shrink-0 self-center pr-2 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+              Offline: saved on this device
+            </span>
+          ) : null}
+          <span className={`${offline ? "" : "ml-auto"} shrink-0 self-center pr-2 text-[11px] text-muted-foreground`}>
+            {wordCount} words
+          </span>
         </div>
       </header>
+
+      {blocked ? (
+        <div className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+          <span>This draft is open in another tab. It is read-only here so the two cannot overwrite each other.</span>
+          <button
+            type="button"
+            onClick={takeover}
+            className="studio-tap rounded bg-amber-500 px-2 py-1 font-semibold text-white"
+          >
+            Open here instead
+          </button>
+        </div>
+      ) : null}
+
+      <ConflictDialog
+        open={conflict !== null}
+        mine={docToMarkdown(doc)}
+        theirs={conflict}
+        onKeepMine={() => {
+          // Build the next save on the server's version, so this write is
+          // accepted and the other copy is deliberately replaced.
+          if (conflict) baseVersion.current = conflict.version
+          setConflict(null)
+          dirty.current = true
+          void save(docRef.current)
+          refocusEditor()
+        }}
+        onTakeTheirs={() => {
+          if (conflict) {
+            const adopted = conflict.docJson ? (JSON.parse(conflict.docJson) as StudioDoc) : null
+            if (adopted) {
+              editor?.commands.setContent(adopted as never)
+              setDoc(adopted)
+            }
+            setMeta((current) => ({ ...current, ...conflict.meta }))
+            baseVersion.current = conflict.version
+            baseHash.current = null
+            dirty.current = false
+            setSaveState("saved")
+            setMessage("Took the server copy")
+            void clearSnapshot(key)
+          }
+          setConflict(null)
+          refocusEditor()
+        }}
+        onClose={() => {
+          setConflict(null)
+          refocusEditor()
+        }}
+      />
 
       {recovered ? (
         <div className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-orange-500/40 bg-orange-500/10 px-3 py-2 text-xs">
@@ -541,7 +741,11 @@ export function StudioEditor(props: StudioEditorProps) {
             className="studio-tap rounded bg-orange-500 px-2 py-1 font-semibold text-white"
             onClick={() => {
               editor?.commands.setContent(recovered as never)
+              if (recoveredMeta) setMeta((current) => ({ ...current, ...recoveredMeta }))
+              dirty.current = true
               setRecovered(null)
+              setRecoveredMeta(null)
+              void clearSnapshot(key)
             }}
           >
             Restore
@@ -550,12 +754,9 @@ export function StudioEditor(props: StudioEditorProps) {
             type="button"
             className="studio-tap rounded border border-border px-2 py-1"
             onClick={() => {
-              try {
-                window.localStorage.removeItem(`${LOCAL_KEY}:${role}:${id}`)
-              } catch {
-                /* ignore */
-              }
+              void clearSnapshot(key)
               setRecovered(null)
+              setRecoveredMeta(null)
             }}
           >
             Discard
@@ -563,7 +764,12 @@ export function StudioEditor(props: StudioEditorProps) {
         </div>
       ) : null}
 
-      <div className="flex-1 px-3 pb-24 pt-3">
+      <div
+        ref={canvasRef}
+        tabIndex={-1}
+        className="flex-1 px-3 pb-24 pt-3 outline-none"
+        aria-label="Document"
+      >
         {pane === "write" ? (
           <>
             <MetaFields

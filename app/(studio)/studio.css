@@ -210,8 +210,16 @@ html[data-studio-theme="light"] .studio-root {
   }
 }
 
-/* Native modal dialog: backdrop and centring. */
+/* Native modal dialog: backdrop and centring.
+ *
+ * `inset: 0` with `margin: auto` pins the dialog to the VISUAL viewport. With
+ * only `margin: auto` the top layer centred it against the layout viewport, so
+ * on a phone that had scrolled, the dialog was drawn up to a hundred pixels
+ * above the screen and its title and buttons were off-screen.
+ */
 .studio-modal {
+  position: fixed;
+  inset: 0;
   margin: auto;
   max-height: calc(100dvh - 1.5rem);
 }

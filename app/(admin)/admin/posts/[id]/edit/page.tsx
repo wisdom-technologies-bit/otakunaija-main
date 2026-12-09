@@ -9,6 +9,7 @@ import { markdownToDoc, isLosslessMarkdownRoundTrip } from "@/lib/studio/seriali
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { listTagSuggestions } from "@/lib/studio/queries"
 import type { StudioDoc } from "@/lib/studio/schema"
+import { hashContent } from "@/lib/studio/hash"
 
 export const metadata: Metadata = { title: "Edit Post" }
 export const dynamic = "force-dynamic"
@@ -80,6 +81,7 @@ export default async function EditPostPage({
     <AdminEditor
       id={post.id}
       doc={doc}
+      initialHash={hashContent(post.content_json ?? null)}
       categories={[...BLOG_CATEGORIES]}
       tagSuggestions={tagSuggestions}
       meta={{

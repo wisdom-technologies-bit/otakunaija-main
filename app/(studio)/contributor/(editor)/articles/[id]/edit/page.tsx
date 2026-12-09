@@ -83,6 +83,8 @@ export default async function EditArticlePage({
       tagSuggestions={tagSuggestions}
       categories={[...BLOG_CATEGORIES]}
       readOnly={readOnly}
+      contributorId={contributor.id}
+      version={submission.version}
     />
   )
 }

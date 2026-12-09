@@ -22,6 +22,8 @@ export function AdminEditor(props: {
   categories: string[]
   tagSuggestions?: string[]
   slugNotice?: string | null
+  /** Fingerprint of the stored document, so the first save is guarded too. */
+  initialHash?: string | null
 }) {
   return (
     <StudioEditor
@@ -32,6 +34,7 @@ export function AdminEditor(props: {
       categories={props.categories}
       tagSuggestions={props.tagSuggestions ?? []}
       topOffsetClass="top-14"
+      initialHash={props.initialHash ?? null}
       documentExtras={(meta, setMeta) => (
         <AdminMetaPanel
           postId={props.id || null}
@@ -41,7 +44,7 @@ export function AdminEditor(props: {
           slugNotice={props.slugNotice}
         />
       )}
-      onSave={(payload) => saveAdminStudioDocAction(props.id, payload)}
+      onSave={(payload, base) => saveAdminStudioDocAction(props.id, payload, base.hash)}
       onSubmit={(payload) => publishAdminStudioDocAction(props.id, payload)}
       onListRevisions={(docJson) => listStudioRevisionsAction(props.id, docJson)}
       onRestoreRevision={(revisionId) => restoreAdminStudioRevisionAction(props.id, revisionId)}

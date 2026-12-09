@@ -62,10 +62,10 @@ async function writeReadTimeOverride(
   id: number,
   contributorId: number,
   override: number | null | undefined,
-): Promise<void> {
-  if (override === undefined) return
+): Promise<boolean> {
+  if (override === undefined) return false
   const features = await studioFeatures()
-  if (!features.submissionExtras) return
+  if (!features.submissionExtras) return false
   const value = typeof override === "number" && Number.isInteger(override) ? override : null
   try {
     await sql`
@@ -75,8 +75,10 @@ async function writeReadTimeOverride(
          AND contributor_id = ${contributorId}
          AND status IN ('draft', 'changes_requested')
     `
+    return true
   } catch {
     /* the column may have been dropped between the probe and the write */
+    return false
   }
 }
 
@@ -435,45 +437,114 @@ export async function createSubmission(contributorId: number): Promise<Submissio
 }
 
 /** Draft autosave. Only a draft or a changes-requested submission is writable. */
+export type DraftSaveInput = {
+  title: string
+  excerpt: string
+  category: string
+  tags: string[]
+  coverImage: string
+  coverCredit: string
+  contentMd: string
+  sources: { url: string; label: string }[]
+  wordCount: number
+  /** Manual read time in minutes, or null for "calculate it". */
+  readTimeOverride?: number | null
+  /** Canonical studio JSON. Null/undefined keeps a markdown-only draft. */
+  contentJson?: unknown
+}
+
+/**
+ * The result of a draft write, with the conflict case named.
+ *
+ * A second tab (or a phone left open on the train) writes with the version it
+ * read; if the row has moved on, the write is refused and the caller is handed
+ * the current copy so it can ask the writer what to do. Silent overwrite of
+ * someone else's words is the failure this exists to prevent.
+ */
+export type DraftSaveOutcome =
+  | { status: "saved"; row: SubmissionRow }
+  | { status: "conflict"; row: SubmissionRow }
+  | { status: "not-found" }
+
+export async function saveSubmissionDraftGuarded(
+  id: number,
+  contributorId: number,
+  input: DraftSaveInput,
+  baseVersion?: number | null,
+): Promise<DraftSaveOutcome> {
+  // The version guard lives in the UPDATE itself, so two concurrent writers
+  // cannot both pass a read-then-write check.
+  const guarded = typeof baseVersion === "number" && Number.isFinite(baseVersion)
+  const rows = (guarded
+    ? await sql`
+        UPDATE contributor_submissions
+           SET title = ${input.title},
+               excerpt = ${input.excerpt},
+               category = ${input.category || null},
+               tags = ${input.tags},
+               cover_image = ${input.coverImage || null},
+               cover_credit = ${input.coverCredit || null},
+               content_md = ${input.contentMd},
+               content_json = ${input.contentJson === undefined || input.contentJson === null ? null : JSON.stringify(input.contentJson)}::jsonb,
+               sources = ${JSON.stringify(input.sources)}::jsonb,
+               word_count = ${input.wordCount},
+               version = version + 1
+         WHERE id = ${id}
+           AND contributor_id = ${contributorId}
+           AND status IN ('draft', 'changes_requested')
+           AND version = ${baseVersion as number}
+         RETURNING *
+      `
+    : await sql`
+        UPDATE contributor_submissions
+           SET title = ${input.title},
+               excerpt = ${input.excerpt},
+               category = ${input.category || null},
+               tags = ${input.tags},
+               cover_image = ${input.coverImage || null},
+               cover_credit = ${input.coverCredit || null},
+               content_md = ${input.contentMd},
+               content_json = ${input.contentJson === undefined || input.contentJson === null ? null : JSON.stringify(input.contentJson)}::jsonb,
+               sources = ${JSON.stringify(input.sources)}::jsonb,
+               word_count = ${input.wordCount},
+               version = version + 1
+         WHERE id = ${id}
+           AND contributor_id = ${contributorId}
+           AND status IN ('draft', 'changes_requested')
+         RETURNING *
+      `) as unknown as SubmissionRow[]
+
+  const row = rows[0]
+  if (row) {
+    // The override is a separate statement (the column is feature-detected), so
+    // the returned row is patched rather than re-read. A refused write never
+    // touches it: a stale tab must not change the read time of a newer copy.
+    const wrote = await writeReadTimeOverride(id, contributorId, input.readTimeOverride)
+    if (wrote) {
+      row.read_time_override =
+        typeof input.readTimeOverride === "number" && Number.isInteger(input.readTimeOverride)
+          ? input.readTimeOverride
+          : null
+    }
+    return { status: "saved", row }
+  }
+
+  // Nothing written: either it is gone / not editable, or the version moved.
+  const current = await getSubmissionForContributor(id, contributorId)
+  if (!current || (current.status !== "draft" && current.status !== "changes_requested")) {
+    return { status: "not-found" }
+  }
+  return { status: "conflict", row: current }
+}
+
 export async function saveSubmissionDraft(
   id: number,
   contributorId: number,
-  input: {
-    title: string
-    excerpt: string
-    category: string
-    tags: string[]
-    coverImage: string
-    coverCredit: string
-    contentMd: string
-    sources: { url: string; label: string }[]
-    wordCount: number
-    /** Manual read time in minutes, or null for "calculate it". */
-    readTimeOverride?: number | null
-    /** Canonical studio JSON. Null/undefined keeps a markdown-only draft. */
-    contentJson?: unknown
-  },
+  input: DraftSaveInput,
+  baseVersion?: number | null,
 ): Promise<SubmissionRow | null> {
-  await writeReadTimeOverride(id, contributorId, input.readTimeOverride)
-  const rows = (await sql`
-    UPDATE contributor_submissions
-       SET title = ${input.title},
-           excerpt = ${input.excerpt},
-           category = ${input.category || null},
-           tags = ${input.tags},
-           cover_image = ${input.coverImage || null},
-           cover_credit = ${input.coverCredit || null},
-           content_md = ${input.contentMd},
-           content_json = ${input.contentJson === undefined || input.contentJson === null ? null : JSON.stringify(input.contentJson)}::jsonb,
-           sources = ${JSON.stringify(input.sources)}::jsonb,
-           word_count = ${input.wordCount},
-           version = version + 1
-     WHERE id = ${id}
-       AND contributor_id = ${contributorId}
-       AND status IN ('draft', 'changes_requested')
-     RETURNING *
-  `) as unknown as SubmissionRow[]
-  return rows[0] ?? null
+  const outcome = await saveSubmissionDraftGuarded(id, contributorId, input, baseVersion)
+  return outcome.status === "saved" ? outcome.row : null
 }
 
 /**

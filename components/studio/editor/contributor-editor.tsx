@@ -27,6 +27,10 @@ export function ContributorEditor(props: {
   categories: string[]
   readOnly: boolean
   tagSuggestions?: string[]
+  /** The signed-in contributor, so the on-device snapshot is per person. */
+  contributorId: number
+  /** The row's version at render time, so even the first save is guarded. */
+  version: number
 }) {
   return (
     <StudioEditor
@@ -37,7 +41,9 @@ export function ContributorEditor(props: {
       categories={props.categories}
       readOnly={props.readOnly}
       tagSuggestions={props.tagSuggestions ?? []}
-      onSave={(payload) => saveStudioDraftAction(props.id, payload)}
+      storageOwner={props.contributorId}
+      initialVersion={props.version}
+      onSave={(payload, base) => saveStudioDraftAction(props.id, payload, base.version)}
       onSubmit={(payload) => submitStudioForReviewAction(props.id, payload)}
       onListRevisions={(docJson) => listStudioRevisionsAction(props.id, docJson)}
       onRestoreRevision={(revisionId) => restoreStudioRevisionAction(props.id, revisionId)}
