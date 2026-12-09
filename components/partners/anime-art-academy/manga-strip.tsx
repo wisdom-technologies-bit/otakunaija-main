@@ -38,7 +38,7 @@ export function MangaStrip() {
         ))}
       </div>
       <p className="aaa-footnote">
-        The manga is Anime Art Academy&apos;s own, supplied for partners. Read it right to left, top to
+        This 16-panel introduction comic walks through how the course works. Read it right to left, top to
         bottom, the way it was drawn. Full size:{" "}
         <a href="/partners/anime-art-academy/introduction-manga.webp" rel="nofollow">
           the complete 16-panel sheet
