@@ -18,10 +18,13 @@ export function OutlinePanel({
   doc,
   editor,
   readOnly,
+  onReveal,
 }: {
   doc: StudioDoc
   editor: Editor | null
   readOnly?: boolean
+  /** Called before jumping, so a hidden editor can be shown first. */
+  onReveal?: () => void
 }) {
   const sections = useMemo(() => documentSections(doc), [doc])
   const [dragging, setDragging] = useState<number | null>(null)
@@ -41,10 +44,15 @@ export function OutlinePanel({
 
   const jump = (index: number) => {
     if (!editor || index < 0) return
-    editor.chain().focus().setTextSelection(index + 1).run()
-    const coords = editor.view.coordsAtPos(index + 1)
-    const scroller = document.scrollingElement
-    if (scroller) scroller.scrollTo({ top: scroller.scrollTop + coords.top - 140, behavior: "smooth" })
+    // On a phone the outline is its own pane, so the document is hidden until
+    // we ask for it. Focus and measurement only work once it is on screen.
+    onReveal?.()
+    requestAnimationFrame(() => {
+      editor.chain().focus().setTextSelection(index + 1).run()
+      const coords = editor.view.coordsAtPos(index + 1)
+      const scroller = document.scrollingElement
+      if (scroller) scroller.scrollTo({ top: scroller.scrollTop + coords.top - 140, behavior: "smooth" })
+    })
   }
 
   if (sections.length === 0) {

@@ -86,7 +86,17 @@ async function run(viewport, label) {
   await page.waitForTimeout(300)
   const caretNearBeta = await page.evaluate(() => {
     const selection = window.getSelection()
-    return Boolean(selection && selection.anchorNode && (selection.anchorNode.textContent ?? "").includes("Beta"))
+    const node = selection?.anchorNode
+    if (!node) return false
+    const element = node.nodeType === 1 ? node : node.parentElement
+    const heading = element?.closest("h2, h3")
+    if (heading) return (heading.textContent ?? "").includes("Beta")
+    // A NodeSelection lands on the ProseMirror root; the caret offset then points
+    // at the heading, so fall back to the block that follows the selection.
+    const pm = document.querySelector(".ProseMirror")
+    const offset = selection?.anchorOffset ?? 0
+    const blocks = Array.from(pm?.children ?? [])
+    return (blocks[offset]?.textContent ?? "").includes("Beta") || (blocks[offset - 1]?.textContent ?? "").includes("Beta")
   })
   check(`${label}: clicking a section jumps to it`, caretNearBeta)
 

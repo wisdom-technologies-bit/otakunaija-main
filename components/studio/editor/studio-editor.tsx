@@ -824,13 +824,26 @@ export function StudioEditor(props: StudioEditorProps) {
         </div>
       ) : null}
 
+      {/*
+        One editor, three columns. The editor is always mounted (hidden with CSS
+        when another pane is showing), so switching to Preview or Checks never
+        re-initialises ProseMirror, never loses the caret and never interrupts
+        autosave. On a phone the same markup collapses to one pane at a time.
+      */}
       <div
         ref={canvasRef}
         tabIndex={-1}
-        className="flex-1 px-3 pb-24 pt-3 outline-none"
+        className="flex-1 px-3 pb-24 pt-3 outline-none xl:grid xl:grid-cols-[15rem_minmax(0,1fr)_24rem] xl:items-start xl:gap-4"
         aria-label="Document"
       >
-        {pane === "write" ? (
+        <aside
+          className={`${pane === "outline" ? "block" : "hidden"} xl:sticky xl:top-28 xl:block xl:max-h-[72vh] xl:overflow-y-auto xl:border-r xl:border-border xl:pr-2`}
+          aria-label="Outline"
+        >
+          <OutlinePanel doc={doc} editor={editor} readOnly={readOnly} onReveal={() => setPane("write")} />
+        </aside>
+
+        <div className={`min-w-0 ${pane === "write" ? "block" : "hidden"} xl:block`}>
           <>
             <MetaFields
               meta={meta}
@@ -853,63 +866,68 @@ export function StudioEditor(props: StudioEditorProps) {
             />
             <EditorContent editor={editor} />
           </>
-        ) : null}
+        </div>
 
-        {pane === "outline" ? <OutlinePanel doc={doc} editor={editor} readOnly={readOnly} /> : null}
+        <aside
+          className={`${pane === "preview" || pane === "checks" || pane === "history" ? "block" : "hidden"} xl:sticky xl:top-28 xl:block xl:max-h-[78vh] xl:overflow-y-auto xl:border-l xl:border-border xl:pl-4`}
+          aria-label="Preview and checks"
+        >
+          {pane === "checks" ? (
+            <ChecksPanel report={report} role={role} onLocate={(locate) => locateNode(editor, locate)} />
+          ) : null}
 
-        {pane === "preview" ? (
-          <article className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
-            <h1 className="text-2xl font-bold">{meta.title || "Untitled"}</h1>
-            <p className="mt-1 text-sm opacity-70">{meta.excerpt}</p>
-            <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs opacity-60">
-              <span>{resolveReadTime(wordCount, meta.readTime)} min read</span>
-              {meta.tags.map((tag) => (
-                <span key={tag} className="rounded-full bg-primary/15 px-2 py-0.5 text-[11px] text-primary">
-                  #{tag}
-                </span>
-              ))}
-            </p>
-            <StudioRenderer doc={doc as never} />
-          </article>
-        ) : null}
-
-        {pane === "checks" ? <ChecksPanel report={report} role={role} onLocate={(locate) => locateNode(editor, locate)} /> : null}
-
-        {pane === "history" ? (
-          <HistoryPanel
-            revisions={revisions}
-            onOpen={async () => {
-              if (!props.onListRevisions) {
-                setRevisions([])
-                return
-              }
-              try {
-                const result = await props.onListRevisions(JSON.stringify(editor?.getJSON() ?? doc))
-                setRevisions(result.revisions)
-                if (!result.ok && result.message) setMessage(result.message)
-              } catch {
-                // A failed history read must not look like an empty history.
-                setRevisions([])
-                setMessage("The version history could not be loaded.")
-              }
-            }}
-            onRestore={
-              props.onRestoreRevision
-                ? async (revisionId) => {
-                    const restore = props.onRestoreRevision
-                    if (!restore) return
-                    const result = await restore(revisionId)
-                    setMessage(result.message)
-                    if (result.ok && result.docJson) {
-                      editor?.commands.setContent(JSON.parse(result.docJson) as never)
-                      setRevisions(null)
-                      setPane("write")
+          {pane === "history" ? (
+            <HistoryPanel
+              revisions={revisions}
+              onOpen={async () => {
+                if (!props.onListRevisions) {
+                  setRevisions([])
+                  return
+                }
+                try {
+                  const result = await props.onListRevisions(JSON.stringify(editor?.getJSON() ?? doc))
+                  setRevisions(result.revisions)
+                  if (!result.ok && result.message) setMessage(result.message)
+                } catch {
+                  // A failed history read must not look like an empty history.
+                  setRevisions([])
+                  setMessage("The version history could not be loaded.")
+                }
+              }}
+              onRestore={
+                props.onRestoreRevision
+                  ? async (revisionId) => {
+                      const restore = props.onRestoreRevision
+                      if (!restore) return
+                      const result = await restore(revisionId)
+                      setMessage(result.message)
+                      if (result.ok && result.docJson) {
+                        editor?.commands.setContent(JSON.parse(result.docJson) as never)
+                        setRevisions(null)
+                        setPane("write")
+                      }
                     }
-                  }
-                : undefined
-            }
-          />
-        ) : null}
+                  : undefined
+              }
+            />
+          ) : null}
+
+          {pane === "checks" || pane === "history" ? null : (
+            <article className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
+              <h1 className="text-2xl font-bold">{meta.title || "Untitled"}</h1>
+              <p className="mt-1 text-sm opacity-70">{meta.excerpt}</p>
+              <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs opacity-60">
+                <span>{resolveReadTime(wordCount, meta.readTime)} min read</span>
+                {meta.tags.map((tag) => (
+                  <span key={tag} className="rounded-full bg-primary/15 px-2 py-0.5 text-[11px] text-primary">
+                    #{tag}
+                  </span>
+                ))}
+              </p>
+              <StudioRenderer doc={doc as never} />
+            </article>
+          )}
+        </aside>
       </div>
 
       <EmbedDialog
