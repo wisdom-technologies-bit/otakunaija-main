@@ -47,7 +47,6 @@ export function ContributorEditor(props: {
       onSubmit={(payload) => submitStudioForReviewAction(props.id, payload)}
       onListRevisions={(docJson) => listStudioRevisionsAction(props.id, docJson)}
       onRestoreRevision={(revisionId) => restoreStudioRevisionAction(props.id, revisionId)}
-      classicHref={`/contributor/articles/${props.id}/edit?classic=1`}
       submitLabel="Submit for review"
     />
   )

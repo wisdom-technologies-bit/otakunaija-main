@@ -1,6 +1,5 @@
 import type { Metadata } from "next"
-import Link from "next/link"
-import { notFound } from "next/navigation"
+import { notFound, redirect } from "next/navigation"
 import { PostEditor } from "@/components/admin/post-editor"
 import { AdminEditor } from "@/components/studio/editor/admin-editor"
 import { getAdminPostById } from "@/lib/admin-queries"
@@ -15,7 +14,7 @@ export const metadata: Metadata = { title: "Edit Post" }
 export const dynamic = "force-dynamic"
 
 type Params = Promise<{ id: string }>
-type SearchParams = Promise<{ created?: string; classic?: string }>
+type SearchParams = Promise<{ created?: string; classic?: string; studio?: string }>
 
 /**
  * `/admin/posts/[id]/edit` opens the studio by default.
@@ -36,7 +35,7 @@ export default async function EditPostPage({
   searchParams: SearchParams
 }) {
   const { id } = await params
-  const { created, classic } = await searchParams
+  const { created, classic, studio } = await searchParams
   const post = await getAdminPostById(Number(id))
   if (!post) notFound()
 
@@ -48,25 +47,14 @@ export default async function EditPostPage({
   const markdown = post.content ?? ""
   const lossy = !hasJson && markdown.length > 0 && !isLosslessMarkdownRoundTrip(markdown)
 
-  if (lossy) {
-    return (
-      <>
-        <div className="mb-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-300">
-          <p className="font-semibold">This post opens in the source editor.</p>
-          <p className="mt-1">
-            Its markdown uses formatting the studio cannot represent without losing something (raw HTML, unusual
-            nesting, or a structure the converter would flatten). Editing it as markdown keeps every character.
-          </p>
-          <Link
-            href={`/admin/posts/${post.id}/edit?studio=1`}
-            className="mt-2 inline-block font-semibold underline underline-offset-2"
-          >
-            Open in the studio anyway
-          </Link>
-        </div>
-        <PostEditor mode="edit" post={post} justCreated={created === "1"} />
-      </>
-    )
+  /*
+   * A post whose markdown the studio cannot round-trip is sent to the SOURCE
+   * editor by URL, not by rendering it here. Prompt 53, 0B.4: the classic form
+   * may only appear when `?classic=1` is in the address, so it is impossible to
+   * land in it by accident and a test can assert exactly that.
+   */
+  if (lossy && studio !== "1") {
+    redirect(`/admin/posts/${post.id}/edit?classic=1`)
   }
 
   const doc: StudioDoc | null = post.content_json

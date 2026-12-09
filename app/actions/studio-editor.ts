@@ -41,6 +41,7 @@ import { docToMarkdown } from "@/lib/studio/serialize-markdown"
 import { recordSlugChange } from "@/lib/studio/slug-redirects"
 import { prepareStudio, parseDoc, type StudioPayload as Payload } from "@/lib/studio/prepare"
 import { hashContent } from "@/lib/studio/hash"
+import { recordCheckOverride, validOverrideReason, MIN_OVERRIDE_REASON } from "@/lib/studio/check-overrides"
 import {
   getRevision,
   listRevisionSummaries,
@@ -379,19 +380,30 @@ export async function saveAdminStudioDocAction(
 }
 
 export async function publishAdminStudioDocAction(postId: number, payload: Payload): Promise<StudioSubmitResult> {
-  await requireAdmin()
+  const admin = await requireAdmin()
 
   const prepared = prepareStudio(payload, "admin")
   if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
-  // Alt text, credit and the other blockers are enforced here for admins too:
-  // a live article with an undescribed image is a published defect.
+  // Alt text, credit and the other blockers are enforced here for admins too,
+  // but an editor may override them WITH A REASON, which is recorded. The
+  // difference from a contributor is the recorded override, never a silent pass.
   if (prepared.report.blocking.length > 0) {
-    return {
-      ok: false,
-      message: "These must be fixed before publishing.",
-      failures: prepared.report.blocking.map((finding) => finding.message),
-      locate: prepared.report.blocking[0]?.locate,
+    const reason = validOverrideReason(payload.checkOverride)
+    if (!reason) {
+      return {
+        ok: false,
+        message: `These must be fixed before publishing. An editor can publish anyway by giving a reason (at least ${MIN_OVERRIDE_REASON} characters).`,
+        failures: prepared.report.blocking.map((finding) => finding.message),
+        locate: prepared.report.blocking[0]?.locate,
+      }
     }
+    await recordCheckOverride({
+      postId,
+      submissionId: null,
+      actor: admin.email ?? "admin",
+      reason,
+      findings: prepared.report.blocking,
+    })
   }
 
   // The slug before this save, so a rename can leave a redirect behind.
@@ -433,12 +445,35 @@ export async function createAdminStudioPostAction(
   if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
   if (!prepared.meta.title.trim()) return { ok: false, message: "Add a title before saving." }
   if (!prepared.meta.category) return { ok: false, message: "Pick a category before saving." }
+  let overrideReason: string | null = null
+  if (prepared.report.blocking.length > 0) {
+    overrideReason = validOverrideReason(payload.checkOverride)
+    if (!overrideReason) {
+      return {
+        ok: false,
+        message: `These must be fixed before publishing. An editor can publish anyway by giving a reason (at least ${MIN_OVERRIDE_REASON} characters).`,
+        failures: prepared.report.blocking.map((finding) => finding.message),
+        locate: prepared.report.blocking[0]?.locate,
+      }
+    }
+  }
 
   let post
   try {
     post = await createPost(postInputFromPrepared(prepared, prepared.doc))
   } catch {
     return { ok: false, message: "The post could not be created. Try again." }
+  }
+
+  if (overrideReason) {
+    const admin = await requireAdmin()
+    await recordCheckOverride({
+      postId: post.id,
+      submissionId: null,
+      actor: admin.email ?? "admin",
+      reason: overrideReason,
+      findings: prepared.report.blocking,
+    })
   }
 
   const newsId = options.newsId

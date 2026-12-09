@@ -26,7 +26,8 @@ for file in \
   docs/sql/announcements.sql \
   docs/sql/upcoming-anime.sql \
   docs/sql/series-upcoming-logos.sql \
-  docs/sql/studio-51.sql
+  docs/sql/studio-51.sql \
+  docs/sql/studio-52.sql
 do
   if [ -f "$file" ]; then
     echo "    - $file"

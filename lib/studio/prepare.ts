@@ -29,6 +29,8 @@ export type StudioPayload = {
   readTime?: number | null
   featured?: boolean
   trending?: boolean
+  /** Admin only: the reason for publishing past a blocking finding. */
+  checkOverride?: string
 }
 
 export function normaliseMeta(payload: StudioPayload) {

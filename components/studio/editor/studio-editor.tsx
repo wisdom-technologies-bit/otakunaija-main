@@ -123,8 +123,6 @@ export type StudioEditorProps = {
   /** Version history: list, and restore one version into the draft. */
   onListRevisions?: (docJson: string) => Promise<{ ok: boolean; revisions: StudioRevisionSummary[]; message?: string }>
   onRestoreRevision?: (revisionId: string) => Promise<{ ok: boolean; message: string; docJson?: string }>
-  /** Classic editor escape hatch, kept for one release. */
-  classicHref: string
   submitLabel?: string
   /** Who owns this draft, for the on-device snapshot key. */
   storageOwner?: string | number | null
@@ -176,6 +174,8 @@ export type StudioEditorPayload = {
   readTime?: number | null
   featured?: boolean
   trending?: boolean
+  /** Admin only: why this article may publish past a blocking finding. */
+  checkOverride?: string
 }
 
 /** Local snapshot debounce. Cheap, so it can be short. */
@@ -184,7 +184,7 @@ const LOCAL_DEBOUNCE_MS = 300
 const SERVER_SYNC_MS = 5000
 
 export function StudioEditor(props: StudioEditorProps) {
-  const { id, role, initialDoc, initialMeta, readOnly, categories, onSave, onSubmit, classicHref, initialVersion, initialHash } =
+  const { id, role, initialDoc, initialMeta, readOnly, categories, onSave, onSubmit, initialVersion, initialHash } =
     props
 
   const [meta, setMeta] = useState(initialMeta)
@@ -233,6 +233,8 @@ export function StudioEditor(props: StudioEditorProps) {
   const [slashAnchor, setSlashAnchor] = useState<{ top: number; left: number } | null>(null)
   const [embedDialogOpen, setEmbedDialogOpen] = useState(false)
   const [conflict, setConflict] = useState<StudioConflictCopy | null>(null)
+  // Admin only: the reason an editor is publishing past a blocking finding.
+  const [overrideReason, setOverrideReason] = useState("")
   const [offline, setOffline] = useState(false)
   const dirty = useRef(false)
   const timer = useRef<number | null>(null)
@@ -336,8 +338,9 @@ export function StudioEditor(props: StudioEditorProps) {
       readTime: meta.readTime ?? null,
       featured: meta.featured,
       trending: meta.trending,
+      ...(role === "admin" && overrideReason.trim() ? { checkOverride: overrideReason.trim() } : {}),
     }),
-    [meta],
+    [meta, overrideReason, role],
   )
 
   const save = useCallback(
@@ -692,9 +695,6 @@ export function StudioEditor(props: StudioEditorProps) {
               {chrome.focusMode ? "Focus on" : "Focus"}
             </button>
           ) : null}
-          <a href={classicHref} className="studio-tap rounded border border-border px-2 py-1 text-xs">
-            Classic editor
-          </a>
           {onSubmit ? (
             <button
               type="button"
@@ -887,6 +887,8 @@ export function StudioEditor(props: StudioEditorProps) {
               role={role}
               onLocate={(locate) => locateNode(editor, locate)}
               links={externalLinks}
+              overrideReason={overrideReason}
+              onOverrideReason={setOverrideReason}
             />
           ) : null}
 
@@ -1049,6 +1051,95 @@ function locateNode(editor: Editor | null, locate: number | undefined) {
   })
 }
 
+/**
+ * The sources list.
+ *
+ * The schema has carried `sources` since Stage 1 and the "news-source" check
+ * blocks a News article without an https source, but the studio had no field to
+ * type one into: a contributor writing News was blocked with no way forward.
+ * This is that field, for both roles.
+ */
+function SourcesEditor({
+  sources,
+  onChange,
+  readOnly,
+}: {
+  sources: { url: string; label: string }[]
+  onChange: (next: { url: string; label: string }[]) => void
+  readOnly?: boolean
+}) {
+  const update = (index: number, patch: Partial<{ url: string; label: string }>) => {
+    onChange(sources.map((source, i) => (i === index ? { ...source, ...patch } : source)))
+  }
+  return (
+    <fieldset className="rounded-md border border-border bg-card/40 px-2 py-2">
+      <legend className="px-1 text-xs font-medium">Sources</legend>
+      <p className="text-[11px] text-muted-foreground">
+        Where the facts came from. A News article needs at least one https link here.
+      </p>
+      <ul className="mt-2 space-y-2">
+        {sources.map((source, index) => {
+          const bad = source.url.trim().length > 0 && !/^https:\/\//i.test(source.url.trim())
+          return (
+            <li key={index} className="grid gap-1 sm:grid-cols-[1fr_1.4fr_auto]">
+              <label className="block">
+                <span className="sr-only">Source {index + 1} label</span>
+                <input
+                  value={source.label}
+                  onChange={(event) => update(index, { label: event.target.value })}
+                  readOnly={readOnly}
+                  placeholder="Label, e.g. Anime News Network"
+                  className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+                />
+              </label>
+              <label className="block">
+                <span className="sr-only">Source {index + 1} URL</span>
+                <input
+                  value={source.url}
+                  onChange={(event) => update(index, { url: event.target.value })}
+                  readOnly={readOnly}
+                  inputMode="url"
+                  placeholder="https://…"
+                  aria-invalid={bad}
+                  className={`w-full rounded-md border bg-background px-2 py-1.5 text-xs ${
+                    bad ? "border-destructive" : "border-border"
+                  }`}
+                />
+              </label>
+              {readOnly ? null : (
+                <button
+                  type="button"
+                  onClick={() => onChange(sources.filter((_, i) => i !== index))}
+                  className="studio-tap rounded-md border border-border px-2 py-1.5 text-xs"
+                  aria-label={`Remove source ${index + 1}`}
+                >
+                  Remove
+                </button>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {badSourceCount(sources) > 0 ? (
+        <p className="mt-1 text-[11px] text-destructive">Sources must start with https://</p>
+      ) : null}
+      {readOnly || sources.length >= 12 ? null : (
+        <button
+          type="button"
+          onClick={() => onChange([...sources, { url: "", label: "" }])}
+          className="studio-tap mt-2 rounded-md border border-border px-2 py-1 text-xs"
+        >
+          Add a source
+        </button>
+      )}
+    </fieldset>
+  )
+}
+
+function badSourceCount(sources: { url: string }[]): number {
+  return sources.filter((source) => source.url.trim().length > 0 && !/^https:\/\//i.test(source.url.trim())).length
+}
+
 function MetaFields({
   meta,
   setMeta,
@@ -1187,6 +1278,11 @@ function MetaFields({
           })
         }
       />
+      <SourcesEditor
+        sources={meta.sources}
+        onChange={(sources) => setMeta({ ...meta, sources })}
+        readOnly={readOnly}
+      />
       {extras}
     </div>
   )
@@ -1263,11 +1359,15 @@ function ChecksPanel({
   role,
   onLocate,
   links,
+  overrideReason,
+  onOverrideReason,
 }: {
   report: CheckReport | null
   role: "contributor" | "admin"
   onLocate: (locate?: number) => void
   links: string[]
+  overrideReason?: string
+  onOverrideReason?: (value: string) => void
 }) {
   const [linkResults, setLinkResults] = useState<LinkResult[] | null>(null)
   const [linkState, setLinkState] = useState<"idle" | "running" | "error">("idle")
@@ -1292,7 +1392,10 @@ function ChecksPanel({
   if (!report) return <p className="text-sm text-muted-foreground">Running the checks…</p>
 
   const groups: { severity: "block" | "warn" | "info"; title: string }[] = [
-    { severity: "block", title: role === "admin" ? "Must fix before publishing" : "Must fix before submitting" },
+    {
+      severity: "block",
+      title: role === "admin" ? "Blocking — fix, or override below with a reason" : "Must fix before submitting",
+    },
     { severity: "warn", title: "Worth a look" },
     { severity: "info", title: "Nudges" },
   ]
@@ -1334,6 +1437,29 @@ function ChecksPanel({
           </section>
         )
       })}
+
+      {role === "admin" && report.blocking.length > 0 && onOverrideReason ? (
+        <section className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+          <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+            Publish anyway
+          </h3>
+          <p className="text-xs text-amber-800 dark:text-amber-200">
+            An editor may publish past {report.blocking.length} blocking finding
+            {report.blocking.length === 1 ? "" : "s"}, but the reason is saved with the article and shown to the
+            rest of the team. Contributors cannot do this.
+          </p>
+          <label className="mt-2 block">
+            <span className="text-xs font-medium">Why it is safe to publish</span>
+            <textarea
+              value={overrideReason ?? ""}
+              onChange={(event) => onOverrideReason(event.target.value)}
+              rows={2}
+              placeholder="At least 10 characters, e.g. the 290-word limit does not apply to a photo essay."
+              className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+            />
+          </label>
+        </section>
+      ) : null}
 
       <section>
         <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Links</h3>
