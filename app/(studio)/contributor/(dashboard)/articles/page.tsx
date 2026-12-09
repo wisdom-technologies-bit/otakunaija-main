@@ -17,6 +17,7 @@ import {
   withdrawSubmissionAction,
 } from "@/app/actions/submissions"
 import { formatDate } from "@/lib/post-meta"
+import { EmptyState } from "@/components/studio/empty-state"
 
 export const metadata: Metadata = {
   title: "Articles",
@@ -211,18 +212,12 @@ export default async function ArticlesPage({
       </form>
 
       {result.rows.length === 0 ? (
-        <div className="studio-card px-4 py-12 text-center">
-          <FileText className="mx-auto h-5 w-5 text-muted-foreground" aria-hidden="true" />
-          <p className="mt-2 text-sm text-muted-foreground">
-            {query ? `Nothing matches “${query}”.` : "Nothing here yet."}
-          </p>
-          <Link
-            href="/contributor/new"
-            className="studio-tap mt-3 inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
-          >
-            Start an article
-          </Link>
-        </div>
+        <EmptyState
+          icon={FileText}
+          title={query ? `Nothing matches “${query}”` : "Nothing here yet"}
+          body={query ? "Try a different word, or clear the search." : "Your first draft takes about ten minutes."}
+          action={{ href: "/contributor/new", label: "Start an article" }}
+        />
       ) : (
         <>
           {/* Desktop table */}
