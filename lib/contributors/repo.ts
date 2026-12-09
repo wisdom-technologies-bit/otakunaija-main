@@ -598,8 +598,8 @@ export async function submitSubmission(
        RETURNING *
     ), event AS (
       INSERT INTO contributor_submission_events (submission_id, actor_type, actor, action, detail)
-      SELECT id, 'contributor', ${String(contributorId)}, 'submitted',
-             jsonb_build_object('word_count', ${input.wordCount}, 'version', version)
+      SELECT id, 'contributor', ${String(contributorId)}::text, 'submitted',
+             jsonb_build_object('word_count', ${input.wordCount}::int, 'version', version)
         FROM updated
     )
     SELECT * FROM updated
@@ -618,7 +618,7 @@ export async function withdrawSubmission(id: number, contributorId: number): Pro
        RETURNING id
     ), event AS (
       INSERT INTO contributor_submission_events (submission_id, actor_type, actor, action, detail)
-      SELECT id, 'contributor', ${String(contributorId)}, 'withdrawn', '{}'::jsonb FROM updated
+      SELECT id, 'contributor', ${String(contributorId)}::text, 'withdrawn', '{}'::jsonb FROM updated
     )
     SELECT id FROM updated
   `) as unknown as { id: number }[]

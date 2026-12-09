@@ -114,7 +114,7 @@ export async function approveAndPublish(input: PublishInput): Promise<PublishOut
         SELECT ${submission.id}, 'admin', ${input.adminEmail}, 'approved',
                jsonb_build_object('post_id', (SELECT id FROM updated_post),
                                   'slug', (SELECT slug FROM updated_post),
-                                  'edited_by_editor', ${edited})
+                                  'edited_by_editor', ${edited}::boolean)
          WHERE EXISTS (SELECT 1 FROM updated_submission)
       )
       SELECT id AS post_id, slug FROM updated_post
@@ -167,7 +167,7 @@ export async function approveAndPublish(input: PublishInput): Promise<PublishOut
       SELECT ${submission.id}, 'admin', ${input.adminEmail}, 'approved',
              jsonb_build_object('post_id', (SELECT id FROM new_post),
                                 'slug', (SELECT slug FROM new_post),
-                                'edited_by_editor', ${edited})
+                                'edited_by_editor', ${edited}::boolean)
        WHERE EXISTS (SELECT 1 FROM updated_submission)
     )
     SELECT id AS post_id, slug FROM new_post
@@ -197,7 +197,7 @@ export async function requestChanges(input: {
       RETURNING id
     ), event AS (
       INSERT INTO contributor_submission_events (submission_id, actor_type, actor, action, detail)
-      SELECT id, 'admin', ${input.adminEmail}, 'changes_requested', jsonb_build_object('note', ${input.note})
+      SELECT id, 'admin', ${input.adminEmail}, 'changes_requested', jsonb_build_object('note', ${input.note}::text)
         FROM updated
     )
     SELECT id FROM updated
@@ -224,7 +224,7 @@ export async function rejectSubmission(input: {
       RETURNING id
     ), event AS (
       INSERT INTO contributor_submission_events (submission_id, actor_type, actor, action, detail)
-      SELECT id, 'admin', ${input.adminEmail}, 'rejected', jsonb_build_object('reason', ${input.reason})
+      SELECT id, 'admin', ${input.adminEmail}, 'rejected', jsonb_build_object('reason', ${input.reason}::text)
         FROM updated
     )
     SELECT id FROM updated
