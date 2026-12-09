@@ -318,21 +318,18 @@ export default function LearnHowToDrawAnimePage() {
                       in English, at a monthly price.
                     </p>
                     <p>
-                      <strong>We are not neutral here, and we are telling you that up front.</strong>{" "}
-                      The school approached us and offered a revenue share. We said yes because the
-                      product fits what our readers keep asking for, and because the free trial means
-                      you can check our judgment for nothing.
-                    </p>
+  <strong>Straight up: this page has affiliate links.</strong> Anime Art Academy reached out to
+  work with us, and we took them up on it because structured anime drawing lessons are what
+  people here ask about—and the free two-lesson trial lets you test it yourself first.
+</p>
                   </div>
 
-                  <aside className="aaa-note" aria-label="How we are paid">
-                    <span className="aaa-note__label">How we get paid</span>
-                    If you buy through a link on this page, OtakuNaija earns{" "}
-                    <strong>{AAA_FACTS.commissionRate}% of the sale</strong>. The price you pay does not
-                    change. A click is credited to us for up to {AAA_FACTS.cookieDays} days, and a
-                    refunded purchase earns us nothing. We have no discount code for readers yet, and
-                    we will not pretend otherwise.
-                  </aside>
+                  <aside className="aaa-note" aria-label="Affiliate disclosure">
+  <span className="aaa-note__label">Affiliate note</span>
+  Sign up or buy through a link here and OtakuNaija gets{" "}
+  <strong>{AAA_FACTS.commissionRate}% of the sale</strong> at no extra cost to you. No reader
+  discount code yet—if they give us one later, we&apos;ll put it right here.
+</aside>
                 </div>
               </section>
 
@@ -395,28 +392,28 @@ export default function LearnHowToDrawAnimePage() {
                 </div>
 
                 <p className="aaa-footnote">
-                  Anime Art Academy has run revenue-share partnerships with{" "}
-                  <a
-                    href="https://mxj.myanimelist.net/animeartacademy/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    MyAnimeList
-                  </a>{" "}
-                  for about four years and with{" "}
-                  <a
-                    href="https://medibangpaint.com/en/use/2023/10/aaa_promotion/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    MediBang Paint
-                  </a>{" "}
-                  for about three. Their other partner work is listed on{" "}
-                  <a href={AAA_LINKS.activities} target="_blank" rel="sponsored noopener noreferrer">
-                    their activities page
-                  </a>
-                  .
-                </p>
+  They&apos;ve worked alongside{" "}
+  <a
+    href="https://mxj.myanimelist.net/animeartacademy/"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    MyAnimeList
+  </a>{" "}
+  for around four years and{" "}
+  <a
+    href="https://medibangpaint.com/en/use/2023/10/aaa_promotion/"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    MediBang Paint
+  </a>{" "}
+  for around three. More of what they&apos;ve done is on{" "}
+  <a href={AAA_LINKS.activities} target="_blank" rel="sponsored noopener noreferrer">
+    their activities page
+  </a>
+  .
+</p>
               </section>
 
               {/* 03 ------------------------------------------------------ */}
@@ -440,7 +437,7 @@ export default function LearnHowToDrawAnimePage() {
                       in your own hand, and it stays.
                     </p>
                     <p>
-                      The pair below is from their own partner page. On the left is a drawing the way
+                      Here is an example pair. On the left is a drawing the way
                       a student submitted it. Drag the line across and the same drawing comes back
                       with an instructor&apos;s notes written on it.
                     </p>
@@ -459,7 +456,7 @@ export default function LearnHowToDrawAnimePage() {
               <section className="aaa-section" aria-labelledby="aaa-inside">
                 <p className="aaa-kicker">04 · Inside the school</p>
                 <h2 className="aaa-h2" id="aaa-inside">
-                  Two minutes of their own introduction, and the manga they send to partners.
+                  A quick look at how they teach, and a strip from their intro manga.
                 </h2>
 
                 <div className="aaa-split" style={{ marginTop: 26 }}>
@@ -471,7 +468,7 @@ export default function LearnHowToDrawAnimePage() {
                       title="Anime Art Academy brief introduction"
                     />
                     <p className="aaa-footnote">
-                      Their introduction video, hosted here so nothing loads until you press play. It
+                      Their introduction video. It
                       is the school speaking for itself, not our summary of it.
                     </p>
                   </div>
@@ -585,7 +582,7 @@ export default function LearnHowToDrawAnimePage() {
                   />
                 </a>
                 <p className="aaa-banner-caption">
-                  <span aria-hidden="true">↳</span> Partner banner · leads to the free taster course
+                  <span aria-hidden="true">↳</span> Link to the free taster course
                 </p>
               </section>
 
@@ -689,8 +686,8 @@ export default function LearnHowToDrawAnimePage() {
               </section>
 
               <p className="aaa-footnote">
-                Written and edited by the OtakuNaija desk. We have not been paid for this article; we
-                earn a commission only if a reader buys through our links.{" "}
+                Written and edited by the OtakuNaija desk. Links on this page are affiliate links, so we earn a
+  small commission if you sign up or buy through them at no extra cost to you.{" "}
                 The links on this page carry our affiliate code.{" "}
                 Questions about the school go to{" "}
                 <a href="https://animeartacademy.com/p/contact" target="_blank" rel="noopener noreferrer">
