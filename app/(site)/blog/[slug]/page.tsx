@@ -10,6 +10,7 @@ import {
 } from "lucide-react"
 import { SiteHeader } from "@/components/site-header"
 import { SiteFooter } from "@/components/site-footer"
+import { AaaWideBanner } from "@/components/ads/aaa-wide-banner"
 import { Sidebar } from "@/components/sidebar"
 import { PostCard } from "@/components/post-card"
 import { AdSlot } from "@/components/ad-slot"
@@ -413,6 +414,8 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
               {/* Comment System */}
               <CommentsSection postSlug={post.slug} />
             </article>
+
+            <AaaWideBanner />
 
             <Sidebar recent={recent} trending={trending} showAnnotationPanel showCommunityPoll />
           </div>

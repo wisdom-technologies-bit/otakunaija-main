@@ -11,6 +11,7 @@ import { HomeTrendingSeries, type TrendingSeriesItem } from "@/components/home/h
 import { HomeNewsTopics } from "@/components/home/home-news-topics"
 import { SiteHeader } from "@/components/site-header"
 import { SiteFooter } from "@/components/site-footer"
+import { AaaWideBanner } from "@/components/ads/aaa-wide-banner"
 import { AaaMobileBanner } from "@/components/ads/aaa-mobile-banner"
 import { HomeSidebar } from "@/components/home/home-sidebar"
 import { AdSlot } from "@/components/ad-slot"
@@ -100,6 +101,8 @@ export default async function HomePage() {
         <NewsTicker posts={tickerPosts} />
 
         <HomeIntroStrip />
+
+        <AaaWideBanner />
 
         <div className="hp-container pb-16 pt-8 md:pt-10">
           <div className="otk-layout">

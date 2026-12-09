@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import { SiteHeader } from "@/components/site-header"
 import { SiteFooter } from "@/components/site-footer"
+import { AaaWideBanner } from "@/components/ads/aaa-wide-banner"
 import { SearchBar } from "@/components/search-bar"
 import { AdSlot } from "@/components/ad-slot"
 import { BlogListing } from "@/components/blog/blog-listing"
@@ -177,6 +178,7 @@ export default async function BlogPage({
 
           <PollPlacement source="blog" className="mx-auto mb-12 max-w-2xl lg:hidden" />
         </div>
+        <AaaWideBanner />
       </main>
 
       <SiteFooter />
