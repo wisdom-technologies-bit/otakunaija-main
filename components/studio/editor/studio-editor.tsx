@@ -42,6 +42,7 @@ import {
   PenLine,
   History,
   Slash,
+  ListTree,
 } from "lucide-react"
 import { studioExtensions, emptyDoc, CALLOUT_KINDS, type StudioDoc } from "@/lib/studio/schema"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
@@ -53,6 +54,7 @@ import { Modal } from "@/components/studio/ui/modal"
 import { TagInput } from "./tag-input"
 import { SlashMenu } from "./slash-menu"
 import { ConflictDialog } from "./conflict-dialog"
+import { OutlinePanel } from "./outline-panel"
 import { cleanPastedHtml, importRemoteImage, planPaste } from "@/lib/studio/smart-paste"
 import { useTabLock } from "./use-tab-lock"
 import { clearSnapshot, readSnapshot, shouldOfferRecovery, snapshotKey, writeSnapshot, writeSnapshotSync } from "@/lib/studio/local-store"
@@ -185,7 +187,7 @@ export function StudioEditor(props: StudioEditorProps) {
   const [meta, setMeta] = useState(initialMeta)
   const [saveState, setSaveState] = useState<SaveState>("idle")
   const [message, setMessage] = useState<string>("")
-  const [pane, setPane] = useState<"write" | "preview" | "checks" | "history">("write")
+  const [pane, setPane] = useState<"write" | "outline" | "preview" | "checks" | "history">("write")
   const [revisions, setRevisions] = useState<StudioRevisionSummary[] | null>(null)
   const [report, setReport] = useState<CheckReport | null>(null)
   // Stored JSON is normalised on read: drafts saved before link `title` was
@@ -702,6 +704,7 @@ export function StudioEditor(props: StudioEditorProps) {
           {(
             [
               ["write", "Write", PenLine],
+              ["outline", "Outline", ListTree],
               ["preview", "Preview", Eye],
               ["checks", blocking > 0 ? `Checks (${blocking})` : "Checks", ListChecks],
               ["history", "History", History],
@@ -851,6 +854,8 @@ export function StudioEditor(props: StudioEditorProps) {
             <EditorContent editor={editor} />
           </>
         ) : null}
+
+        {pane === "outline" ? <OutlinePanel doc={doc} editor={editor} readOnly={readOnly} /> : null}
 
         {pane === "preview" ? (
           <article className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
