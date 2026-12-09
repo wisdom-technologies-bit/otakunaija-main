@@ -437,7 +437,7 @@ export default function LearnHowToDrawAnimePage() {
                       in your own hand, and it stays.
                     </p>
                     <p>
-                      Here is an example pair. On the left is a drawing the way
+                      The pair actually shows an actual student work. On the left is a drawing the way
                       a student submitted it. Drag the line across and the same drawing comes back
                       with an instructor&apos;s notes written on it.
                     </p>
