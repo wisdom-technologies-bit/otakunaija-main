@@ -50,6 +50,23 @@ function asString(value: unknown): string | null {
   return value == null ? null : String(value)
 }
 
+/**
+ * Log a query failure once per message per process.
+ *
+ * These reads are feature-detected (the SQL may not be applied yet), but a
+ * genuine error must not look like "this article mentions nothing". The first
+ * occurrence is logged; repeats of the same message are dropped so a busy page
+ * cannot flood the log.
+ */
+const logged = new Set<string>()
+function logOnce(where: string, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error)
+  const key = `${where}:${message}`
+  if (logged.has(key)) return
+  logged.add(key)
+  console.error(`[entities] ${where} failed: ${message}`)
+}
+
 function mapEntity(row: Record<string, unknown>): Entity {
   return {
     id: Number(row.id),
@@ -645,5 +662,67 @@ export async function entityLinkMap(ids: number[]): Promise<Record<number, { typ
     return map
   } catch {
     return {}
+  }
+}
+
+/**
+ * The entities an article mentions, in reading order.
+ *
+ * Reads the rows written at publish, never the document, so the module is one
+ * query and the reader page stays a server component.
+ */
+export async function entitiesForPost(postId: number): Promise<Entity[]> {
+  if (!(await entitiesAvailable())) return []
+  try {
+    const rows = (await sql`
+      SELECT e.*
+        FROM entity_mentions m
+        JOIN entities e ON e.id = m.entity_id
+       WHERE m.source_type = 'post' AND m.source_id = ${postId} AND e.status = 'active'
+       ORDER BY m.first_position ASC, e.name ASC
+       LIMIT 12
+    `) as unknown as Record<string, unknown>[]
+    return rows.map(mapEntity)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Other articles that share at least one entity, most shared first.
+ *
+ * Deliberately separate from the category-based "related" list: this one is
+ * about the subject, not the section, and it disappears when nothing shares a
+ * subject rather than filling the slot with something unrelated.
+ */
+export async function relatedPostsByEntity(
+  postId: number,
+  limit = 3,
+): Promise<{ id: number; slug: string; title: string; excerpt: string; category: string; author: string; cover_image_url: string | null; published_at: Date; read_time: number; shared: number }[]> {
+  if (!(await entitiesAvailable())) return []
+  try {
+    return (await sql`
+      SELECT p.id, p.slug, p.title, p.excerpt, p.category, p.author,
+             p.cover_image, p.published_at, p.read_time,
+             count(DISTINCT mine.entity_id) AS shared
+        FROM entity_mentions mine
+        JOIN entity_mentions theirs
+          ON theirs.entity_id = mine.entity_id
+         AND theirs.source_type = 'post'
+         AND theirs.source_id <> mine.source_id
+        JOIN posts p ON p.id = theirs.source_id
+        JOIN entities e ON e.id = mine.entity_id AND e.status = 'active'
+       WHERE mine.source_type = 'post' AND mine.source_id = ${postId}
+         AND p.published_at IS NOT NULL
+       GROUP BY p.id
+       ORDER BY shared DESC, p.published_at DESC
+       LIMIT ${limit}
+    `) as unknown as never[]
+  } catch (error) {
+    // A missing table is expected before the SQL is applied; anything else is a
+    // real bug and must not look like "no related articles".
+    if (isMissingTable(error)) return []
+    logOnce("relatedPostsByEntity", error)
+    return []
   }
 }

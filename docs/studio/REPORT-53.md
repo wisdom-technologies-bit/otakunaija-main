@@ -424,3 +424,55 @@ can import the schema without React).
   `<details data-spoiler>`.
 - Entity page: setting `facts` on an entity shows the labelled rows (Studio, Episodes,
   Aired) through the shared templates.
+
+---
+
+## Part 5 — what the reader sees
+
+### 5.1 Hover cards
+
+`components/topics/mention-cards.tsx`, loaded by `mention-cards-lazy.tsx`.
+
+- The article page renders the loader, not the island. The loader waits for the
+  browser to be idle, or for the first hover/focus on a mention, then imports the
+  island as its own chunk. A reader who never touches a mention never downloads it.
+- Card data comes from `/api/entities/card?id=`, which reads the database only and is
+  cached for a minute. A reader request never reaches AniList.
+- Mouse: 220 ms delay, so sweeping across a paragraph does not flash cards.
+  Keyboard: focus shows it, Escape dismisses it. Touch: nothing appears; the tap follows
+  the link, which is what a mention is for.
+- **Bug found by driving it:** the first hover is what loads the island, so that hover
+  happened before any listener existed and nothing appeared until a second hover. The
+  island now checks whether the pointer is already on a mention when it mounts.
+
+### 5.2 Mentioned in this article
+
+Server-rendered from `entitiesForPost(post.id)`: the rows written at publish, in reading
+order, as plain links. No JavaScript, and it cannot disagree with the links in the body
+because both come from the same rows.
+
+### 5.3 More about the same subjects
+
+`relatedPostsByEntity(postId)` ranks other published articles by how many entities they
+share, most shared first. It is separate from the existing category-based "Related
+articles" and renders nothing when no article shares a subject, rather than filling the
+slot with something unrelated.
+
+While wiring this I found the query reading `posts.cover_image_url`, a column that does
+not exist, and the failure was swallowed into an empty list. It now reads `cover_image`,
+and any non-"missing table" error is logged once per message instead of looking like "no
+related articles".
+
+### Verification
+
+- `tests/entities/reader-modules.test.ts` — 4 tests against local Postgres: reading order
+  of mentions, ranking by shared subjects (2 shared before 1), the article never listing
+  itself, and an article with no mentions producing nothing.
+- Full suite: 1027 passed, 3 failed (the same pre-existing `lib/news/rewrite.test.ts`).
+- `next build` clean.
+- Browser, 1280x900: hovering a mention shows the card (type, name, summary, link);
+  focusing the link shows it; Escape hides it; no page errors.
+- Browser, 360x740 touch: no card is ever rendered, and the mention's href is
+  `/topics/anime/...`.
+- Reader HTML: "Mentioned in this article" and "More about the same subjects" both render,
+  the second naming the other article that shares the subject.
