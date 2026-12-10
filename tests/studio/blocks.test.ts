@@ -36,8 +36,15 @@ describe("block registry", () => {
     }
   })
 
-  it("registers the Stage 3 blocks as unavailable rather than pretending", () => {
-    for (const id of ["infobox", "timeline", "comparison", "entity-mention"]) {
+  it("offers a block only once the schema and the renderer can carry it", () => {
+    // Stage 3 landed in parts: the mention node exists (Part 3), the three
+    // layout blocks arrive with their nodes in Part 4. A block is available
+    // exactly when its node is in the schema, never before.
+    const mention = BLOCKS.find((item) => item.id === "entity-mention")
+    expect(mention?.available).toBe(true)
+    expect(mention?.action).toEqual({ type: "entityMention" })
+
+    for (const id of ["infobox", "timeline", "comparison"]) {
       const block = BLOCKS.find((item) => item.id === id)
       expect(block, id).toBeTruthy()
       expect(block?.available, id).toBe(false)

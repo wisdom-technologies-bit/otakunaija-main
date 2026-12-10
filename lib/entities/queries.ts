@@ -201,22 +201,25 @@ export async function searchEntities(
 }
 
 /** The exact name/alias match used by auto-suggest. Longest match wins upstream. */
-export async function listEntityNamesForMatching(limit = 500): Promise<
-  { id: number; type: EntityType; name: string; terms: string[] }[]
+export async function listEntityNamesForMatching(limit = 500, contributorId: number | null = null): Promise<
+  { id: number; type: EntityType; name: string; terms: string[]; status: string }[]
 > {
   if (!(await entitiesAvailable())) return []
   const rows = (await sql`
-    SELECT id, type, name, native_name, aliases
+    SELECT id, type, name, native_name, aliases, status
       FROM entities
      WHERE status = 'active'
+        OR (status = 'pending' AND ${contributorId}::bigint IS NOT NULL
+            AND created_by_type = 'contributor' AND created_by = ${contributorId?.toString() ?? null})
      ORDER BY updated_at DESC
      LIMIT ${Math.min(Math.max(limit, 1), 2000)}
-  `) as { id: number; type: string; name: string; native_name: string | null; aliases: string[] | null }[]
+  `) as { id: number; type: string; name: string; native_name: string | null; aliases: string[] | null; status: string }[]
   return rows.map((row) => ({
     id: Number(row.id),
     type: row.type as EntityType,
     name: row.name,
     terms: [row.name, row.native_name ?? "", ...(row.aliases ?? [])].map((term) => term.trim()).filter(Boolean),
+    status: String(row.status),
   }))
 }
 
@@ -620,4 +623,27 @@ export async function pendingEntityQueue(): Promise<Entity[]> {
 /** Revalidates the public paths that show an entity. */
 export function entityPaths(entity: Pick<Entity, "type" | "slug">): string[] {
   return [`/topics/${entity.type}/${entity.slug}`, "/topics"]
+}
+
+/**
+ * The map the reader renderer needs to turn mention IDs into links.
+ *
+ * One query for the whole article, never one per mention, and only public
+ * fields: the renderer has no business seeing an entity's audit columns.
+ */
+export async function entityLinkMap(ids: number[]): Promise<Record<number, { type: string; slug: string; name: string }>> {
+  const unique = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))].slice(0, 200)
+  if (unique.length === 0) return {}
+  if (!(await entitiesAvailable())) return {}
+  try {
+    const rows = (await sql`
+      SELECT id, type, slug, name FROM entities
+       WHERE id = ANY(${unique}) AND status = 'active'
+    `) as { id: number; type: string; slug: string; name: string }[]
+    const map: Record<number, { type: string; slug: string; name: string }> = {}
+    for (const row of rows) map[Number(row.id)] = { type: String(row.type), slug: String(row.slug), name: String(row.name) }
+    return map
+  } catch {
+    return {}
+  }
 }

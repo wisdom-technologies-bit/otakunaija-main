@@ -22,6 +22,8 @@ import { CommentsSection } from "@/components/comments/CommentsSection"
 import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
 import { StudioRenderer, extractHeadings, type StudioDocument } from "@/components/studio/render/document"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
+import { mentionedEntityIds } from "@/lib/studio/mentions"
+import { entityLinkMap } from "@/lib/entities/queries"
 import { resolveSlugRedirect } from "@/lib/studio/slug-redirects"
 import { ArticleToc } from "@/components/studio/render/article-toc"
 import { ReadingProgress } from "@/components/studio/render/reading-progress"
@@ -92,6 +94,9 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   // Studio articles carry canonical JSON; posts written before the studio have
   // content_json === null and keep the exact markdown path below.
   const studioDoc = (post.content_json ? normalizeStoredDoc(post.content_json) : null) as StudioDocument | null
+  // One query for the whole article: a mention is stored as an ID, so the link
+  // is resolved here, at render time, and a renamed entity is always current.
+  const mentionMap = studioDoc ? await entityLinkMap(mentionedEntityIds(studioDoc)) : {}
   const studioHeadings = studioDoc ? extractHeadings(studioDoc) : []
   const contributor = post.contributor_id ? await getContributorById(post.contributor_id) : null
   const authorUrl = contributor ? `https://otakunaija.name.ng/authors/${contributor.slug}` : "https://otakunaija.name.ng"
@@ -336,7 +341,7 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                       data-studio-article
                       className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base"
                     >
-                      <StudioRenderer doc={studioDoc} />
+                      <StudioRenderer doc={studioDoc} entities={mentionMap} />
                     </div>
                   </div>
                 </div>

@@ -162,6 +162,17 @@ const nodes: Record<string, Ser> = {
     state.write(`[^${Number(node.attrs.index ?? 1)}]`)
   },
 
+  /**
+   * A mention serialises as its plain label, with no link.
+   *
+   * Markdown is the fallback for RSS, the newsletter and search, none of which
+   * resolve entity IDs, and a slug baked into markdown would go stale the first
+   * time an entity is renamed. The label is the whole point of storing one.
+   */
+  entityMention(state, node) {
+    state.write(String(node.attrs.label ?? ""))
+  },
+
   citationsList(state, node) {
     const items = Array.isArray(node.attrs.items) ? (node.attrs.items as { label: string; url: string }[]) : []
     items.forEach((item, index) => {

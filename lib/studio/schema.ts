@@ -95,6 +95,44 @@ const Embed = Node.create({
   },
 })
 
+/**
+ * An entity mention: `@Name` in the text, stored as an ID.
+ *
+ * The document never stores a slug or a URL, so renaming an entity updates
+ * every article that mentions it. The label is a snapshot of what the writer
+ * saw, used for the plain-text fallbacks (RSS, newsletter, search) and for the
+ * reader if the entity is temporarily unavailable.
+ */
+const EntityMention = Node.create({
+  name: "entityMention",
+  inline: true,
+  group: "inline",
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      entityId: { default: 0 },
+      label: { default: "" },
+    }
+  },
+  parseHTML() {
+    return [{ tag: "span[data-entity-mention]" }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "span",
+      {
+        "data-entity-mention": String(HTMLAttributes.entityId ?? ""),
+        "data-label": String(HTMLAttributes.label ?? ""),
+      },
+      String(HTMLAttributes.label ?? ""),
+    ]
+  },
+  renderText({ node }) {
+    return String(node.attrs.label ?? "")
+  },
+})
+
 /** Inline marker `[^1]` pointing at the citations list. */
 const Citation = Node.create({
   name: "citation",
@@ -173,6 +211,7 @@ export const studioExtensions: Extensions = [
   Embed,
   Citation,
   CitationsList,
+  EntityMention,
 ]
 
 /** The ProseMirror schema. Identical on the client and on the server. */

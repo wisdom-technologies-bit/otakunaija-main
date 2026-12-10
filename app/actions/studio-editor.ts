@@ -18,6 +18,7 @@ import { createPost, updatePost, getAdminPostById } from "@/lib/admin-queries"
 import { resolveReadTime, countWords, validOverride } from "@/lib/studio/read-time"
 import { normaliseTags, MAX_CONTRIBUTOR_TAGS } from "@/lib/studio/tags"
 import { sql } from "@/lib/db"
+import { checkMentions, syncMentions } from "@/lib/studio/mentions"
 import { getCurrentSession } from "@/lib/auth"
 import { requireContributorForAction } from "@/lib/contributors/session"
 import {
@@ -235,6 +236,11 @@ export async function submitStudioForReviewAction(id: number, payload: Payload):
   })
   if (!submitted) return { ok: false, message: "This submission has already been sent for review." }
 
+  // Mentions for the submission itself, so the review screen can show them and
+  // a pending suggestion the writer used is visible while it waits.
+  const submissionMentions = await checkMentions(prepared.doc, { contributorId: contributor.id })
+  await syncMentions("submission", id, submissionMentions.mentions).catch(() => {})
+
   void recordRevision({
     entityType: "submission",
     entityId: id,
@@ -415,6 +421,10 @@ export async function publishAdminStudioDocAction(postId: number, payload: Paylo
   } catch {
     return { ok: false, message: "That post could not be published. It may have been deleted." }
   }
+
+  // Mentions come from the validated document, never from the client.
+  const mentionCheck = await checkMentions(prepared.doc)
+  await syncMentions("post", post.id, mentionCheck.mentions).catch(() => {})
 
   if (before[0]?.slug && before[0].slug !== post.slug) {
     await recordSlugChange(post.id, before[0].slug, post.slug).catch(() => {})

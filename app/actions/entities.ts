@@ -215,3 +215,19 @@ export async function searchAniListAction(kind: string, query: string): Promise<
   }
   return searchAniList(kind as AniListKind, query)
 }
+
+/**
+ * Import one AniList result, callable from the mention picker so an admin can
+ * create an entity without leaving the article (0B.3).
+ */
+export async function importAniListResultAction(
+  result: unknown,
+): Promise<{ ok: boolean; message: string; id?: number; name?: string }> {
+  const admin = await requireAdminSession()
+  const payload = result as { anilistId?: number; kind?: string; title?: string } | null
+  if (!payload || !Number.isInteger(payload.anilistId)) return { ok: false, message: "That result could not be read." }
+  const outcome = await importFromAniList(payload as never, admin.email)
+  if (!outcome.ok) return { ok: false, message: outcome.error, id: outcome.existingId }
+  refresh(outcome.entity)
+  return { ok: true, message: `Added "${outcome.entity.name}".`, id: outcome.entity.id, name: outcome.entity.name }
+}

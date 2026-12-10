@@ -267,3 +267,89 @@ the `TVSeries` JSON-LD, and the search hit on `/topics`. Screenshots in
 
 Unit tests: `tests/entities/entities.test.ts` (13), `tests/entities/anilist.test.ts`
 (7), `tests/entities/authorization.test.ts` (4).
+
+---
+
+## Part 3 — mentions in the editor
+
+### 3.1 The node
+
+`entityMention` is an inline atom in `lib/studio/schema.ts:106-134`: `{entityId, label}`,
+rendered as `span[data-entity-mention]`. It is in the shared schema, so the server
+validates it with the same rules the editor uses.
+
+- `lib/studio/validate.ts:81-110` — `entityMention` in the attribute allowlist, and a
+  rule that refuses an id that is not a positive integer or a label that is missing
+  (`mention_id`, `mention_label`).
+- `lib/studio/serialize-markdown.ts:167-176` — markdown gets the **label**, never a slug.
+  Markdown feeds RSS, the newsletter and search, none of which resolve entity IDs, and a
+  slug baked into markdown would go stale on the first rename. Consequence, stated
+  plainly: a document converted to markdown and back keeps the words and loses the link.
+- `components/studio/render/document.tsx` — `entities` map prop; a mention renders as
+  `<a class="entity-mention" href="/topics/<type>/<slug>">` when the id resolves, and as
+  plain text when it does not.
+- `app/(site)/blog/[slug]/page.tsx:93-97` — one `entityLinkMap()` query per article, never
+  one per mention. Reader pages do not call AniList or any external API.
+
+### 3.2 The picker
+
+`components/studio/editor/entity-picker.tsx`, triggered from `studio-editor.tsx` on `@` or
+`[[` (regex at `studio-editor.tsx:311-330`). Local search is 150 ms debounced against
+`/api/entities/search` (signed-in only, `app/api/entities/search/route.ts`). When nothing
+local matches: an admin gets "Search AniList" and can import without leaving the article
+(`importAniListResultAction`); a contributor gets "Suggest new", which writes a pending
+entity. An AniList failure says the service is busy, never "no results".
+
+Insertion replaces the trigger text and leaves the caret after the mention.
+
+**Bug found by driving it:** the picker was rendered inside the editor shell, which carries
+a `transform`, so `position: fixed` resolved against that box and the phone sheet sat 600px
+above the bottom of the screen. It is now portalled to `document.body`
+(`entity-picker.tsx:280-288`). Measured after the fix at 360x740: sheet bottom = 740.
+
+### 3.3 Auto-suggest
+
+`lib/studio/checks/mentions.ts`, registered in `runChecks`. Four rules, none of them
+blocking: pending entity (info), hidden/merged entity (warn), same entity twice in a
+paragraph (info), and a plain-text name that matches an active entity (info, with
+"Link first occurrence of each" in the Checks panel). The rule is silent when the caller
+has no entity list, so a server save never invents advice.
+
+Entity terms reach the editor in one fetch per session (`/api/entities/terms`, active
+entities plus the writer's own pending ones).
+
+### 3.4 Slash menu
+
+`entity-mention` is now `available: true` in `lib/studio/blocks.ts:260-270`. The other three
+Stage 3 blocks stay unavailable until their nodes exist in Part 4; `tests/studio/blocks.test.ts`
+now asserts exactly that instead of "all four are unavailable".
+
+### 3.5 Server
+
+`lib/studio/mentions.ts` collects mentions from the validated document (count and first
+position per entity) and `syncMentions` rewrites the rows for one article in a single
+statement: a CTE deletes and re-inserts, because the Neon HTTP driver has no
+multi-statement transaction, so a reader never sees a half-rewritten article.
+
+Wired at: admin publish (`app/actions/studio-editor.ts:418-421`), contributor submit
+(`:247-251`), contributor approve (`lib/contributors/publish.ts`), contributor unpublish
+(clears the rows, because the post row is deleted and would otherwise leave orphaned
+mentions).
+
+### Verification
+
+- `tests/studio/mentions.test.ts` — 10 tests: id survives validation and normalisation,
+  bad id and missing label rejected, repeat counting and first position, markdown carries
+  the label and no slug, stripping keeps the words, suggestions and findings, silence
+  without an entity list.
+- Full suite: 1006 passed, 3 failed — all three are the pre-existing
+  `lib/news/rewrite.test.ts` failures, unchanged.
+- `next build` clean; `tsc --noEmit` clean apart from the three pre-existing errors
+  (`anilist-backfill/page.tsx:8`, `poll-detail-client.tsx:55`, `ui/chart.tsx:53`).
+- Browser, admin studio at 1280x900: typing `@` opens the picker (1 listbox), arrow +
+  Enter inserts `span[data-entity-mention="165"]` followed by a space.
+- Browser, 360x740 touch: `[[` opens the sheet pinned to the bottom (740/740), Escape
+  closes it.
+- Browser, reader: a post containing a mention renders
+  `<a href="/topics/anime/browser-check-mxgq6sat">`; the article HTML contains no
+  tiptap or prosemirror reference.

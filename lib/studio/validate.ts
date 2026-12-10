@@ -99,6 +99,7 @@ const ATTR_ALLOWLIST: Record<string, string[]> = {
   embed: ["provider", "id"],
   citation: ["index"],
   citationsList: ["items"],
+  entityMention: ["entityId", "label"],
   codeBlock: ["language"],
   orderedList: ["start", "type"],
   table: [],
@@ -122,6 +123,7 @@ const NODE_LABELS: Record<string, string> = {
   embed: "Embed",
   citation: "Citation",
   citationsList: "Sources list",
+  entityMention: "Mention",
   codeBlock: "Code block",
   bulletList: "Bullet list",
   orderedList: "Numbered list",
@@ -243,6 +245,20 @@ export function validateStudioDoc(input: unknown): ValidationResult {
           path,
           here,
         )
+      }
+    }
+
+    if (type === "entityMention") {
+      const entityId = attrs?.entityId
+      const label = attrs?.label
+      // The ID must be a positive integer, never a string, never a URL. A
+      // document that fails here is rejected rather than quietly rendered as
+      // text, because a mention pointing at nothing is worse than no mention.
+      if (typeof entityId !== "number" || !Number.isInteger(entityId) || entityId <= 0) {
+        fail(`${label} points at an entity that does not exist.`, "mention_id", path, here)
+      }
+      if (typeof label !== "string" || label.trim().length === 0 || label.length > 120) {
+        fail("A mention has no readable name.", "mention_label", path, here)
       }
     }
 

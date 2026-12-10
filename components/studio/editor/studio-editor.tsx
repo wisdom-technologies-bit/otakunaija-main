@@ -55,6 +55,8 @@ import { LibraryPicker } from "@/components/studio/media/library-picker"
 import { Modal } from "@/components/studio/ui/modal"
 import { TagInput } from "./tag-input"
 import { SlashMenu } from "./slash-menu"
+import { EntityMentionPicker, type MentionRange } from "./entity-picker"
+import { mentionSuggestions } from "@/lib/studio/checks/mentions"
 import { ConflictDialog } from "./conflict-dialog"
 import { OutlinePanel } from "./outline-panel"
 import { collectExternalLinks } from "@/lib/studio/link-extract"
@@ -238,6 +240,9 @@ export function StudioEditor(props: StudioEditorProps) {
   // The library row id of the image being inserted, when it came from the library.
   const [libraryAssetId, setLibraryAssetId] = useState<number | null>(null)
   const [slashAnchor, setSlashAnchor] = useState<{ top: number; left: number } | null>(null)
+  const [mentionRange, setMentionRange] = useState<MentionRange | null>(null)
+  // Names on the site, for the auto-suggest rule. One request per session.
+  const [entityTerms, setEntityTerms] = useState<{ id: number; type: string; name: string; terms: string[]; status: string }[]>([])
   const [embedDialogOpen, setEmbedDialogOpen] = useState(false)
   const [conflict, setConflict] = useState<StudioConflictCopy | null>(null)
   // Admin only: the reason an editor is publishing past a blocking finding.
@@ -310,6 +315,12 @@ export function StudioEditor(props: StudioEditorProps) {
         instance.chain().deleteRange({ from: $from.pos - 1, to: $from.pos }).run()
         setSlashAnchor({ top: coords.bottom, left: coords.left })
       }
+
+      // "@" or "[[" opens the entity picker. The trigger characters stay in the
+      // document until a mention is chosen; if the writer escapes, the text is
+      // exactly what they typed.
+      const detected = detectMentionTrigger(instance)
+      setMentionRange(detected)
     },
   })
   /**
@@ -450,6 +461,26 @@ export function StudioEditor(props: StudioEditorProps) {
     editor?.setEditable(!readOnly && !blocked)
   }, [blocked, editor, readOnly])
 
+  // One fetch per editor session: the names on the site, for "you could link this".
+  useEffect(() => {
+    let cancelled = false
+    fetch("/api/entities/terms", { cache: "force-cache" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body: { entities?: { id: number; type: string; name: string; terms: string[]; status: string }[] } | null) => {
+        if (!cancelled && body?.entities) setEntityTerms(body.entities)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const statusById = useMemo(() => {
+    const map: Record<number, string> = {}
+    for (const entity of entityTerms) map[entity.id] = entity.status
+    return map
+  }, [entityTerms])
+
   // Checks run on every pause in typing, not on every keystroke.
   useEffect(() => {
     const checkMeta: CheckMeta = {
@@ -462,10 +493,12 @@ export function StudioEditor(props: StudioEditorProps) {
       coverCredit: meta.coverCredit,
       sources: meta.sources,
       role,
+      knownEntities: entityTerms,
+      entityStatusById: statusById,
     }
     const handle = window.setTimeout(() => setReport(runChecks(doc as never, checkMeta)), 400)
     return () => window.clearTimeout(handle)
-  }, [doc, meta, role])
+  }, [doc, meta, role, entityTerms, statusById])
 
   // Offer a crashed session's words back instead of applying them silently.
   useEffect(() => {
@@ -597,6 +630,51 @@ export function StudioEditor(props: StudioEditorProps) {
     [doc],
   )
 
+  /** Names in the text that match an entity but are not linked yet. */
+  const suggestedMentions = useMemo(
+    () => mentionSuggestions(doc as never, { knownEntities: entityTerms }),
+    [doc, entityTerms],
+  )
+
+  /**
+   * "Link first occurrence of each", from the auto-suggest rule.
+   *
+   * Finds the plain-text occurrence in the live document, replaces exactly that
+   * range with a mention, and does one transaction per entity, so undo walks
+   * back one link at a time. It never runs on its own: a person presses it.
+   */
+  const linkSuggestedMentions = useCallback(() => {
+    if (!editor) return
+    for (const suggestion of suggestedMentions.slice(0, 8)) {
+      const entity = entityTerms.find((term) => term.id === suggestion.entityId)
+      if (!entity) continue
+      const terms = [...new Set(entity.terms)]
+        .filter((term) => term.trim().length >= 3)
+        .sort((a, b) => b.length - a.length)
+      let linked = false
+      editor.state.doc.descendants((node, position) => {
+        if (linked || !node.isText || !node.text) return !linked
+        if ((node.marks ?? []).some((mark) => mark.type.name === "link")) return true
+        for (const term of terms) {
+          const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+          const match = new RegExp(`(^|[^\\p{L}\\p{N}])(${escaped})(?=$|[^\\p{L}\\p{N}])`, "u").exec(node.text)
+          if (!match) continue
+          const from = position + match.index + match[1].length
+          editor
+            .chain()
+            .insertContentAt(
+              { from, to: from + match[2].length },
+              { type: "entityMention", attrs: { entityId: entity.id, label: match[2] } },
+            )
+            .run()
+          linked = true
+          return false
+        }
+        return true
+      })
+    }
+  }, [editor, entityTerms, suggestedMentions])
+
   /**
    * Executes a registry action. Every branch is a single ProseMirror
    * transaction, so one undo puts the document back exactly as it was.
@@ -666,6 +744,14 @@ export function StudioEditor(props: StudioEditorProps) {
           }
           break
         }
+        case "entityMention": {
+          // Open the picker at the caret with an empty query: the writer picks
+          // the entity, and the mention is inserted with the caret after it.
+          const position = editor.state.selection.from
+          const coords = editor.view.coordsAtPos(position)
+          setMentionRange({ from: position, to: position, query: "", top: coords.bottom, left: coords.left })
+          break
+        }
         default:
           break
       }
@@ -715,6 +801,14 @@ export function StudioEditor(props: StudioEditorProps) {
         </div>
 
         {slashAnchor ? <SlashMenu anchor={slashAnchor} onPick={runBlock} onClose={() => setSlashAnchor(null)} /> : null}
+        {mentionRange ? (
+          <EntityMentionPicker
+            editor={editor}
+            range={mentionRange}
+            role={role}
+            onClose={() => setMentionRange(null)}
+          />
+        ) : null}
 
         <div className="flex gap-1 overflow-x-auto px-2 pb-1" role="tablist" aria-label="Editor panes">
           {(
@@ -892,6 +986,8 @@ export function StudioEditor(props: StudioEditorProps) {
           {pane === "checks" ? (
             <ChecksPanel
               report={report}
+              mentionCount={suggestedMentions.length}
+              onLinkMentions={linkSuggestedMentions}
               role={role}
               onLocate={(locate) => locateNode(editor, locate)}
               links={externalLinks}
@@ -1415,6 +1511,8 @@ function ChecksPanel({
   role,
   onLocate,
   links,
+  mentionCount,
+  onLinkMentions,
   overrideReason,
   onOverrideReason,
 }: {
@@ -1422,6 +1520,8 @@ function ChecksPanel({
   role: "contributor" | "admin"
   onLocate: (locate?: number) => void
   links: string[]
+  mentionCount: number
+  onLinkMentions: () => void
   overrideReason?: string
   onOverrideReason?: (value: string) => void
 }) {
@@ -1465,6 +1565,20 @@ function ChecksPanel({
             : "Nothing is blocking. You can submit for review."
           : `${report.blocking.length} thing(s) must be fixed before you can ${role === "admin" ? "publish" : "submit"}.`}
       </p>
+      {mentionCount > 0 ? (
+        <div className="rounded-md border border-border bg-muted/40 p-2.5">
+          <p className="text-sm">
+            {mentionCount === 1 ? "One name in the text" : `${mentionCount} names in the text`} could link to a topic page.
+          </p>
+          <button
+            type="button"
+            onClick={onLinkMentions}
+            className="mt-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm font-medium hover:bg-muted"
+          >
+            Link first occurrence of each
+          </button>
+        </div>
+      ) : null}
       {groups.map((group) => {
         const findings = report.findings.filter((finding) => finding.severity === group.severity)
         if (findings.length === 0) return null
@@ -1734,4 +1848,37 @@ function EmbedDialog({
       </div>
     </Modal>
   )
+}
+
+
+/**
+ * Looks just behind the caret for `@word` or `[[word`.
+ *
+ * Returns null unless the caret is inside one, so the picker closes as soon as
+ * the writer types a space. The range covers only the trigger and the query, so
+ * replacing it leaves the rest of the sentence intact.
+ */
+function detectMentionTrigger(editor: Editor): MentionRange | null {
+  const { state } = editor
+  if (!state.selection.empty) return null
+  const caret = state.selection.from
+  const start = Math.max(0, caret - 40)
+  let before = ""
+  try {
+    before = state.doc.textBetween(start, caret, "\n", " ")
+  } catch {
+    return null
+  }
+  const match = /(?:^|[\s(\u00a0])(?:@([\p{L}\p{N}_'.-]{0,30})|\[\[([^[\]\n]{0,40}))$/u.exec(before)
+  if (!match) return null
+  const isAt = match[1] !== undefined
+  const query = (isAt ? match[1] : match[2]) ?? ""
+  const triggerLength = isAt ? 1 : 2
+  const from = caret - query.length - triggerLength
+  try {
+    const coords = editor.view.coordsAtPos(caret)
+    return { from, to: caret, query, top: coords.bottom, left: coords.left }
+  } catch {
+    return null
+  }
 }

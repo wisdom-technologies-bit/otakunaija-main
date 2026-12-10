@@ -27,6 +27,7 @@ export type BlockAction =
   | { type: "image" }
   | { type: "embed" }
   | { type: "citation" }
+  | { type: "entityMention" }
   | { type: "paragraph" }
 
 export type BlockDefinition = {
@@ -258,14 +259,14 @@ export const BLOCKS: BlockDefinition[] = [
   },
   {
     id: "entity-mention",
-    label: "Entity mention",
-    description: "Link an anime, studio or person (coming soon)",
-    keywords: ["entity", "mention", "anime", "studio", "person", "link"],
+    label: "Mention an entity",
+    description: "Link an anime, studio or person",
+    keywords: ["entity", "mention", "anime", "studio", "person", "link", "at"],
     group: "advanced",
     icon: "at",
     stage: 3,
-    available: false,
-    action: { type: "paragraph" },
+    available: true,
+    action: { type: "entityMention" },
   },
 ]
 
