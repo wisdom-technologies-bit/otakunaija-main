@@ -353,3 +353,74 @@ mentions).
 - Browser, reader: a post containing a mention renders
   `<a href="/topics/anime/browser-check-mxgq6sat">`; the article HTML contains no
   tiptap or prosemirror reference.
+
+---
+
+## Part 4 — the layout blocks
+
+### 4.1 Infobox
+
+Node `infobox` (`lib/studio/schema.ts:140-165`), attrs `{title, entityId, rows[{label,value}]}`.
+Max 12 rows, label ≤ 60, value ≤ 200, enforced in `lib/studio/validate.ts` — the
+server refuses the shape it cannot render, and refuses nothing else.
+
+Two ways it appears, one look:
+
+- inside an article, from the block;
+- on an entity page, generated from the entity's own `facts` through
+  `lib/studio/infobox-templates.ts` (`components/topics/entity-infobox.tsx`). Facts
+  live on the entity, not in each article, so editing a studio name once updates every
+  page that shows it.
+
+Reader: `<aside>` with a `<dl>`, label column and value column.
+
+### 4.2 Timeline
+
+Node `timeline`, attrs `{title, items[{date,label,detail}]}`, max 20 entries. Rendered
+as an `<ol>` with `<time>` per entry, in stored order (the writer's order is the
+meaning). Markdown gets `- **2024-04:** Season one — Twelve episodes`.
+
+### 4.3 Comparison
+
+Node `comparison`, attrs `{title, columns[2..4], rows[{label, values[]}]}`. A row whose
+values do not match the column count is refused, because a ragged table is a rendering
+bug waiting to happen. The node view normalises rows when a column is added or removed,
+so the editor cannot produce the shape the validator rejects.
+
+Reader: a real `<table>` with `<th scope="col">` and `<th scope="row">`, horizontally
+scrollable at 360px rather than squashed.
+
+### 4.4 Spoilers
+
+The block already rendered as native `<details>` (keyboard accessible, zero reader JS).
+What was wrong is that a spoiler inside a spoiler looked identical to its parent. Now
+`components/studio/render/spoiler-reveal.tsx` marks the element `data-spoiler` and
+`app/globals.css` gives a nested spoiler an indent, a dashed edge and a quieter summary.
+Nesting is accepted by the schema (`content: "block+"`) and validated as-is.
+
+### Editing
+
+`components/studio/editor/block-editors.tsx` — TipTap node views, so the block is edited
+where it sits, one undo step per change, no dialog tracking a position. Registered in
+`studio-editor.tsx` (the node views live in the editor, not in `schema.ts`, so the server
+can import the schema without React).
+
+### Verification
+
+- `tests/studio/blocks-stage3.test.ts` — 12 tests: shapes accepted, over-long and ragged
+  shapes refused, markdown fallbacks, and a document containing all three validating and
+  producing no block findings.
+- `tests/studio/spoiler-nesting.test.ts` — 4 tests: nesting validates, both labels reach
+  markdown, the reader uses `<details>`, and the nesting CSS exists.
+- `tests/studio/blocks.test.ts` — now asserts every Stage 3 block is available, names the
+  action its switch handles, and that no available block still says "coming soon".
+- Full suite: 1023 passed, 3 failed (the same pre-existing `lib/news/rewrite.test.ts`).
+- `next build` clean.
+- Browser, admin studio at 1280x900 and 360x740: `/infobox`, `/timeline` and
+  `/comparison` each insert through the slash palette, the node view appears, and typing
+  into a row sticks.
+- Browser, reader: a post containing all three blocks plus nested spoilers renders the
+  infobox rows, the `<time>` entries, the comparison table, and two nested
+  `<details data-spoiler>`.
+- Entity page: setting `facts` on an entity shows the labelled rows (Studio, Episodes,
+  Aired) through the shared templates.

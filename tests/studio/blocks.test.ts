@@ -37,18 +37,27 @@ describe("block registry", () => {
   })
 
   it("offers a block only once the schema and the renderer can carry it", () => {
-    // Stage 3 landed in parts: the mention node exists (Part 3), the three
-    // layout blocks arrive with their nodes in Part 4. A block is available
-    // exactly when its node is in the schema, never before.
-    const mention = BLOCKS.find((item) => item.id === "entity-mention")
-    expect(mention?.available).toBe(true)
-    expect(mention?.action).toEqual({ type: "entityMention" })
-
-    for (const id of ["infobox", "timeline", "comparison"]) {
+    // Every Stage 3 block is now available, and each names the action the
+    // editor's runBlock switch handles. A block whose action has no case would
+    // insert nothing and look broken, so the mapping is asserted here.
+    const expected: Record<string, string> = {
+      "entity-mention": "entityMention",
+      infobox: "infobox",
+      timeline: "timeline",
+      comparison: "comparison",
+    }
+    for (const [id, action] of Object.entries(expected)) {
       const block = BLOCKS.find((item) => item.id === id)
       expect(block, id).toBeTruthy()
-      expect(block?.available, id).toBe(false)
+      expect(block?.available, id).toBe(true)
       expect(block?.stage, id).toBe(3)
+      expect(block?.action.type, id).toBe(action)
+    }
+  })
+
+  it("has no block that claims to be available while describing itself as coming soon", () => {
+    for (const block of BLOCKS.filter((item) => item.available)) {
+      expect(block.description.toLowerCase(), block.id).not.toContain("coming soon")
     }
   })
 

@@ -18,7 +18,7 @@ const mention = (entityId: number, label: string) => ({
   attrs: { entityId, label },
 })
 
-const doc = (...content: unknown[]) => ({ type: "doc", content })
+const doc = (...content: unknown[]) => ({ type: "doc", content }) as never
 
 const paragraph = (...content: unknown[]) => ({ type: "paragraph", content })
 

@@ -46,6 +46,9 @@ import {
   FolderOpen,
 } from "lucide-react"
 import { studioExtensions, emptyDoc, CALLOUT_KINDS, type StudioDoc } from "@/lib/studio/schema"
+import { ReactNodeViewRenderer } from "@tiptap/react"
+import type { Node as TiptapNode } from "@tiptap/core"
+import { ComparisonView, InfoboxView, TimelineView } from "./block-editors"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { docToMarkdown } from "@/lib/studio/serialize-markdown"
 import { runChecks, type CheckMeta, type CheckReport } from "@/lib/studio/checks"
@@ -264,8 +267,26 @@ export function StudioEditor(props: StudioEditorProps) {
   const key = snapshotKey(role, id, props.storageOwner ?? null)
   const { blocked, takeover } = useTabLock(key, !readOnly)
 
+  /**
+   * The shared schema plus React node views for the three layout blocks.
+   *
+   * The node views live here, not in lib/studio/schema.ts, so the server can
+   * import the schema without pulling React into validation.
+   */
+  const editorExtensions = useMemo(
+    () =>
+      studioExtensions.map((extension) => {
+        const name = (extension as TiptapNode).name
+        if (name === "infobox") return (extension as TiptapNode).extend({ addNodeView: () => ReactNodeViewRenderer(InfoboxView) })
+        if (name === "timeline") return (extension as TiptapNode).extend({ addNodeView: () => ReactNodeViewRenderer(TimelineView) })
+        if (name === "comparison") return (extension as TiptapNode).extend({ addNodeView: () => ReactNodeViewRenderer(ComparisonView) })
+        return extension
+      }),
+    [],
+  )
+
   const editor = useEditor({
-    extensions: studioExtensions,
+    extensions: editorExtensions,
     content: ((normalizeStoredDoc(initialDoc) as StudioDoc) ?? emptyDoc()) as never,
     editable: !readOnly && !blocked,
     immediatelyRender: false,
@@ -744,6 +765,30 @@ export function StudioEditor(props: StudioEditorProps) {
           }
           break
         }
+        case "infobox":
+          chain
+            .insertContent({
+              type: "infobox",
+              attrs: { title: "", entityId: 0, rows: [{ label: "", value: "" }] },
+            })
+            .run()
+          break
+        case "timeline":
+          chain
+            .insertContent({
+              type: "timeline",
+              attrs: { title: "", items: [{ date: "", label: "", detail: "" }] },
+            })
+            .run()
+          break
+        case "comparison":
+          chain
+            .insertContent({
+              type: "comparison",
+              attrs: { title: "", columns: ["", ""], rows: [{ label: "", values: ["", ""] }] },
+            })
+            .run()
+          break
         case "entityMention": {
           // Open the picker at the caret with an empty query: the writer picks
           // the entity, and the mention is inserted with the caret after it.

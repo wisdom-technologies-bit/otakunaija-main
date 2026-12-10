@@ -244,6 +244,83 @@ function renderBlock(node: JsonNode, key: string, entities: EntityLinkMap): Reac
         </td>
       )
 
+    case "infobox": {
+      const rows = (node.attrs?.rows ?? []) as { label?: string; value?: string }[]
+      const title = String(node.attrs?.title ?? "")
+      if (rows.length === 0) return null
+      return (
+        <aside key={key} className="my-6 rounded-xl border border-border bg-card/60 px-4 py-3">
+          {title ? <p className="mb-2 text-sm font-semibold">{title}</p> : null}
+          <dl className="divide-y divide-border/60 text-sm">
+            {rows.map((row, index) => (
+              <div key={`${key}-r${index}`} className="grid grid-cols-[minmax(0,40%)_1fr] gap-3 py-1.5">
+                <dt className="text-muted-foreground">{row.label}</dt>
+                <dd>{row.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </aside>
+      )
+    }
+
+    case "timeline": {
+      const items = (node.attrs?.items ?? []) as { date?: string; label?: string; detail?: string }[]
+      if (items.length === 0) return null
+      return (
+        <section key={key} className="my-6">
+          {node.attrs?.title ? <p className="mb-2 text-sm font-semibold">{String(node.attrs.title)}</p> : null}
+          <ol className="relative border-l border-border pl-4 text-sm">
+            {items.map((item, index) => (
+              <li key={`${key}-i${index}`} className="mb-3 last:mb-0">
+                <time className="block text-xs uppercase tracking-wide text-muted-foreground">{item.date}</time>
+                <span className="font-medium">{item.label}</span>
+                {item.detail ? <span className="block text-muted-foreground">{item.detail}</span> : null}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )
+    }
+
+    case "comparison": {
+      const columns = (node.attrs?.columns ?? []) as string[]
+      const rows = (node.attrs?.rows ?? []) as { label?: string; values?: string[] }[]
+      if (columns.length === 0) return null
+      return (
+        <section key={key} className="my-6 overflow-x-auto">
+          {node.attrs?.title ? <p className="mb-2 text-sm font-semibold">{String(node.attrs.title)}</p> : null}
+          <table className="w-full border-collapse text-sm">
+            <thead>
+              <tr>
+                <th className="border-b border-border px-3 py-2 text-left font-semibold" scope="col">
+                  <span className="sr-only">Criterion</span>
+                </th>
+                {columns.map((column, index) => (
+                  <th key={`${key}-c${index}`} scope="col" className="border-b border-border px-3 py-2 text-left font-semibold">
+                    {column}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => (
+                <tr key={`${key}-r${index}`}>
+                  <th scope="row" className="border-b border-border/60 px-3 py-2 text-left font-medium text-muted-foreground">
+                    {row.label}
+                  </th>
+                  {(row.values ?? []).map((value, cell) => (
+                    <td key={`${key}-r${index}-v${cell}`} className="border-b border-border/60 px-3 py-2 align-top">
+                      {value}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )
+    }
+
     case "callout": {
       const kind = String(node.attrs?.kind ?? "info")
       return (

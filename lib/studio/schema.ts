@@ -133,6 +133,73 @@ const EntityMention = Node.create({
   },
 })
 
+/**
+ * The three Stage 3 layout blocks.
+ *
+ * Each is an atom holding structured data in `attrs`, never free HTML: the
+ * server validates the shape (lib/studio/validate.ts), markdown gets a readable
+ * fallback, and the reader renders them from data alone. Facts that belong to
+ * an entity page live in the entity's own `facts` column, not here.
+ */
+const Infobox = Node.create({
+  name: "infobox",
+  group: "block",
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      title: { default: "" },
+      entityId: { default: 0 },
+      rows: { default: [] },
+    }
+  },
+  parseHTML() {
+    return [{ tag: "div[data-infobox]" }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["div", { "data-infobox": String(HTMLAttributes.title ?? "") }]
+  },
+})
+
+const Timeline = Node.create({
+  name: "timeline",
+  group: "block",
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      title: { default: "" },
+      items: { default: [] },
+    }
+  },
+  parseHTML() {
+    return [{ tag: "div[data-timeline]" }]
+  },
+  renderHTML() {
+    return ["div", { "data-timeline": "" }]
+  },
+})
+
+const Comparison = Node.create({
+  name: "comparison",
+  group: "block",
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      title: { default: "" },
+      columns: { default: [] },
+      rows: { default: [] },
+    }
+  },
+  parseHTML() {
+    return [{ tag: "div[data-comparison]" }]
+  },
+  renderHTML() {
+    return ["div", { "data-comparison": "" }]
+  },
+})
+
 /** Inline marker `[^1]` pointing at the citations list. */
 const Citation = Node.create({
   name: "citation",
@@ -212,6 +279,9 @@ export const studioExtensions: Extensions = [
   Citation,
   CitationsList,
   EntityMention,
+  Infobox,
+  Timeline,
+  Comparison,
 ]
 
 /** The ProseMirror schema. Identical on the client and on the server. */
