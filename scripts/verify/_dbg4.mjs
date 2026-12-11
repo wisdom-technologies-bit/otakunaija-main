@@ -1,0 +1,11 @@
+import { chromium } from "playwright"
+const b = await chromium.launch({ executablePath: "/usr/bin/google-chrome" })
+const c = await b.newContext({ viewport: { width: 1440, height: 900 } })
+const p = await c.newPage()
+p.on("console", (m) => { if (m.type() === "error") console.log("CONSOLE", m.text().slice(0, 300)) })
+p.on("pageerror", (e) => console.log("PAGEERROR", e.message.slice(0, 400)))
+await p.goto("http://127.0.0.1:3000/blog/reader54-json-check", { waitUntil: "networkidle" })
+await p.waitForTimeout(2500)
+console.log("progress:", await p.locator('[role="progressbar"]').getAttribute("aria-valuenow").catch(() => "none"))
+console.log("notProse:", await p.locator("[data-studio-article] .not-prose").count())
+await b.close()

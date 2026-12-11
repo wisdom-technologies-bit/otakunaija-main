@@ -352,3 +352,100 @@ details[data-spoiler] details[data-spoiler] > summary {
   text-decoration-thickness: 2px;
   text-underline-offset: 2px;
 }
+
+/* Reader type size (prompt 54, Part 2.6).
+   ReaderTools sets data-reader-scale on <html>; the article prose reads it.
+   Only the body copy moves, never the headings or the chrome, so the page keeps
+   its shape at every size. */
+html[data-reader-scale="large"] [data-studio-article] {
+  font-size: 1.125em;
+}
+
+html[data-reader-scale="largest"] [data-studio-article] {
+  font-size: 1.25em;
+}
+
+html[data-reader-scale="large"] [data-studio-article] p,
+html[data-reader-scale="largest"] [data-studio-article] p {
+  line-height: 1.75;
+}
+
+/* Print (prompt 54, Part 2.9).
+   An article printed for a school folder should be the article: no rail, no
+   ad slots, no newsletter box, no comment form, no floating chips. Links get
+   their href printed after them so a paper copy is still navigable, and the
+   prose goes black on white regardless of the dark theme. */
+@media print {
+  :root {
+    color-scheme: light;
+  }
+
+  body {
+    background: #fff !important;
+    color: #111 !important;
+  }
+
+  header,
+  footer,
+  nav,
+  aside,
+  form,
+  [role="banner"],
+  [role="contentinfo"],
+  [role="complementary"],
+  [data-print="hide"],
+  .print\:hidden {
+    display: none !important;
+  }
+
+  main,
+  article {
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .prose-anime,
+  .prose-anime p,
+  .prose-anime li,
+  .prose-anime blockquote,
+  .prose-anime td,
+  .prose-anime th {
+    color: #111 !important;
+    font-size: 11pt !important;
+    line-height: 1.5 !important;
+  }
+
+  .prose-anime h2,
+  .prose-anime h3,
+  .prose-anime h4 {
+    color: #000 !important;
+    break-after: avoid-page;
+  }
+
+  .prose-anime img,
+  .prose-anime figure,
+  .prose-anime table {
+    break-inside: avoid;
+    max-width: 100% !important;
+  }
+
+  .prose-anime a {
+    color: #111 !important;
+    text-decoration: underline !important;
+  }
+
+  .prose-anime a[href^="http"]::after {
+    content: " (" attr(href) ")";
+    font-size: 8pt;
+    word-break: break-all;
+    opacity: 0.8;
+  }
+
+  /* Keep the header block with the first paragraph. */
+  article > header,
+  article h1 {
+    break-after: avoid-page;
+  }
+}

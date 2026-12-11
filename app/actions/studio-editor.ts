@@ -380,6 +380,13 @@ export async function saveAdminStudioDocAction(
 
   revalidatePath("/admin/posts")
   revalidatePath(`/admin/posts/${postId}/edit`)
+  // Prompt 54 Part 2.1: the reader page is ISR now, so an edit to a post that is
+  // already live has to drop its cached copy or the correction waits for the
+  // 300s safety net. A draft has no public URL and skips this.
+  if (saved.slug && saved.published_at) {
+    revalidatePath(`/blog/${saved.slug}`)
+    revalidatePath("/blog")
+  }
   return {
     ok: true,
     message: "Saved",

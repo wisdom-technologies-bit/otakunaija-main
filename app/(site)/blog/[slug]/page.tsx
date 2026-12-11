@@ -31,6 +31,10 @@ import { ArticleToc } from "@/components/studio/render/article-toc"
 import { ReadingProgress } from "@/components/studio/render/reading-progress"
 import { ContributorMarkdown } from "@/components/contributors/contributor-markdown"
 import { getContributorById } from "@/lib/contributors/repo"
+import { logOnce } from "@/lib/log-once"
+import { planInArticleAds, splitAtBoundaries } from "@/lib/studio/ad-placement"
+import { ReaderTools } from "@/components/studio/render/reader-tools"
+import { ShareOnSelect } from "@/components/blog/share-on-select"
 import {
   formatDate,
   getAllSlugs,
@@ -41,11 +45,28 @@ import {
   getTrendingPosts,
 } from "@/lib/posts"
 
-export const dynamic = "force-dynamic"
+/**
+ * Prompt 54 Part 2.1: the reader page is statically served and revalidated,
+ * not rendered per request. `force-dynamic` meant every reader waited for
+ * Postgres and the page could not be cached by the CDN at all.
+ *
+ * Publishing, editing and archiving call revalidatePath (see
+ * lib/studio/revalidate.ts), so an editor still sees a change immediately;
+ * REVALIDATE_SECONDS is the safety net for anything that bypasses those paths.
+ */
+export const revalidate = 300
 
 export async function generateStaticParams() {
-  const slugs = await getAllSlugs()
-  return slugs.map((s) => ({ slug: s.slug }))
+  // A cold or unreachable database at build time must not fail the deploy: with
+  // an empty list every slug is rendered on demand and then cached, which is
+  // exactly the ISR behaviour above.
+  try {
+    const slugs = await getAllSlugs()
+    return slugs.map((s) => ({ slug: s.slug }))
+  } catch (error) {
+    logOnce("blog-generate-static-params", error)
+    return []
+  }
 }
 
 export async function generateMetadata({
@@ -108,6 +129,14 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   const mentioned = await entitiesForPost(post.id)
   const relatedBySubject = await relatedPostsByEntity(post.id, 3)
   const studioHeadings = studioDoc ? extractHeadings(studioDoc) : []
+  // Part 2.4: one plan per render, on the server, so the HTML already contains
+  // the slots in the right places and nothing shifts on the client.
+  const studioSegments = studioDoc
+    ? splitAtBoundaries(
+        ((studioDoc as { content?: unknown[] }).content ?? []) as never[],
+        planInArticleAds(studioDoc as never),
+      )
+    : []
   const contributor = post.contributor_id ? await getContributorById(post.contributor_id) : null
   const authorUrl = contributor ? `https://otakunaija.name.ng/authors/${contributor.slug}` : "https://otakunaija.name.ng"
 
@@ -124,6 +153,12 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
 
   return (
     <div className="flex min-h-dvh flex-col">
+      <a
+        href="#article-body"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-primary-foreground"
+      >
+        Skip to the article
+      </a>
       <SiteHeader />
       <BlogViewTracker postId={post.id} />
       {/* One extra request, and only on contributor posts: the qualified-view
@@ -165,7 +200,7 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 "description": post.excerpt,
                 "image": getCoverImage(post, 1200, 630),
                 "datePublished": post.published_at,
-                "dateModified": post.published_at, // use post.updated_at if available
+                "dateModified": post.last_modified_at ?? post.published_at,
                 "author": {
                   "@type": "Person",
                   "name": post.author,
@@ -194,7 +229,7 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                     "description": post.excerpt,
                     "image": [getCoverImage(post, 1200, 630)],
                     "datePublished": post.published_at,
-                    "dateModified": post.published_at,
+                    "dateModified": post.last_modified_at ?? post.published_at,
                     "articleSection": post.category,
                     "keywords": (post.tags ?? []).join(", "),
                     "url": `https://otakunaija.name.ng/blog/${post.slug}`,
@@ -217,7 +252,28 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
         }}
       />
 
-      <main className="flex-1">
+      {/* Prompt 54 Part 2.8. Prerender-on-hover for the related links only:
+          no request on load, and a slow connection can opt out through the
+          browser's own heuristics (eagerness: moderate). */}
+      <script
+        type="speculationrules"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify({
+            prerender: [
+              {
+                source: "document",
+                // Any article link on this page: the related cards, the
+                // subject links, the tag pages. Hovering one is the strongest
+                // signal we get, and it costs nothing until then.
+                where: { href_matches: "/blog/*" },
+                eagerness: "moderate",
+              },
+            ],
+          }),
+        }}
+      />
+
+      <main id="article-body" className="flex-1">
         <div className="mx-auto max-w-7xl px-4 md:px-6">
           <div className="py-4">
             <AdSlot slot="header" />
@@ -280,6 +336,12 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                   <div>
                     <dt className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Published</dt>
                     <dd className="text-xs font-medium text-foreground">{formatDate(post.published_at)}</dd>
+                    {post.last_modified_at ? (
+                      <dd className="mt-0.5 text-[10px] text-muted-foreground">
+                        Updated{" "}
+                        <time dateTime={post.last_modified_at}>{formatDate(post.last_modified_at)}</time>
+                      </dd>
+                    ) : null}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 border-r border-border/70 px-3 py-3">
@@ -298,7 +360,11 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 </div>
               </dl>
 
-              <div className="mt-4 flex justify-start">
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                <ReaderTools
+                  url={`https://otakunaija.name.ng/blog/${post.slug}`}
+                  title={post.title}
+                />
 
                 <Link
                   href="https://www.google.com/preferences/source?q=otakunaija.name.ng"
@@ -328,7 +394,6 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                   />
 
                 </Link>
-
               </div>
 
               <div className="relative mt-8 aspect-[16/9] w-full overflow-hidden rounded-xl border border-border bg-muted">
@@ -390,11 +455,30 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                     <ReadingProgress />
                     {mentioned.length > 0 ? <MentionCardsLazy /> : null}
                     <div
+                      id="studio-article-body"
                       data-studio-article
                       className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base"
                     >
-                      <StudioRenderer doc={studioDoc} entities={mentionMap} />
+                      {/* Part 2.4: the ad boundaries come from the document, so
+                          an ad never lands under a heading or inside a list. */}
+                      {studioSegments.map((segment, index) => (
+                        <div key={index} className="contents">
+                          <StudioRenderer
+                            doc={{ type: "doc", content: segment as never }}
+                            entities={mentionMap}
+                          />
+                          {index < studioSegments.length - 1 ? (
+                            <div className="not-prose my-8">
+                              <AdSlot slot="footer" />
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
                     </div>
+                    <ShareOnSelect
+                      containerId="studio-article-body"
+                      baseUrl={`https://otakunaija.name.ng/blog/${post.slug}`}
+                    />
                   </div>
                 </div>
               ) : (
