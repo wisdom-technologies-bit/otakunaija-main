@@ -482,7 +482,15 @@ related articles".
 
 ## Part 6 — telling writers what the studio does
 
-### 6.1 Writers' handbook
+### 6.1 Writers' handbook — **status corrected to `partly` (see REPORT-54)**
+
+> **Correction (reader-54, Part 0).** The prose below describes what was built, and it is
+> accurate about *that*: a hard-coded page. It is **not** an editor-maintained handbook.
+> There is no `handbook_pages` table, no `/admin/studio/handbook` editor, no revision
+> history, no "Last updated", no "Was this helpful?" widget, no `/contributor/help` copy
+> inside the dashboard shell, and no first-run tour. `tests/contributors/handbook.test.ts`
+> reads the hard-coded page, so it only proves the page and the block registry agree, not
+> that an editor can change anything. Status: **partly**. REPORT-54 Part 1.1 finishes it.
 
 `app/(site)/contributors/handbook/page.tsx`, at `/contributors/handbook`. Static prose:
 no database, no session, no feature flag, so it is readable before someone signs up and
@@ -501,7 +509,12 @@ two cannot drift.
 Linked from the public contributors page (next to "Read the guidelines") and from the
 studio help page.
 
-### 6.2 Editor broadcasts
+### 6.2 Editor broadcasts — **status corrected to `partly` (see REPORT-54)**
+
+> **Correction (reader-54, Part 0).** Broadcasts are **dashboard only**. There is no email
+> delivery, no queue, no throttle, no send log, no retry and no "dashboard + email" choice.
+> Status: **partly**. REPORT-54 Part 1.3 adds email delivery through the transactional
+> helper.
 
 `contributor_broadcasts` (in `docs/sql/entities-53.sql`, additive and idempotent; drop in
 the rollback file). Columns: title, body, level (`info`/`notice`/`urgent`), author, created
@@ -521,6 +534,14 @@ at, optional expiry, optional archived at.
   dashboard simply shows no note, rather than a 500. The admin page says to run the SQL.
 - Both actions call `requireAdminSession()` inside the action, not only in the page, so the
   endpoint is guarded whatever calls it.
+
+### 6.3 Inline review comments — **status: `not done` (see REPORT-54)**
+
+> **Correction (reader-54, Part 0).** REPORT-53 claimed Part 6 complete, but **inline review
+> comments do not exist**: there is no `submission_comments` table, no anchoring, no reply,
+> no resolve, no "detached" state, and "Request changes" is a single free-text note. The
+> review screen has no comment surface at all. Status: **not done**. REPORT-54 Part 1.2
+> builds it.
 
 ### Verification
 
@@ -574,7 +595,7 @@ post were removed afterwards.
 | 3. Mentions in the editor, stored as ids, resolved at render | done | `9da632f` |
 | 4. Infobox, timeline, comparison, nested spoilers | done | `3eebec8` |
 | 5. Hover cards, mentioned-in module, related by subject | done | `6df221e` |
-| 6. Writers' handbook, editor broadcasts | done | `27f49dc` |
+| 6. Writers' handbook, editor broadcasts | **partly** — 6.1 static prose only, 6.2 dashboard only, 6.3 inline comments not done (corrected in reader-54 Part 0) | `27f49dc` |
 
 ### Final verification
 
