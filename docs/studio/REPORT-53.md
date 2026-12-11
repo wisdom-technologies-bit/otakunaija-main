@@ -1,7 +1,8 @@
 # Prompt 53 report — entities, mentions and the knowledge layer
 
 Branch: `entities-53`, cut from `main` at `bfc6796` (PR #61, which merged
-`studio-52` at `f8ab70f`). One commit per numbered part.
+`studio-52` at `f8ab70f`) and rebased onto `main` at `940e4ad` once the partner
+pages landed. One commit per numbered part. Tip: `5fcf48a`.
 
 This file is written as the work lands, so every claim below was checked
 against the tree at the commit named for that part.
@@ -615,7 +616,7 @@ post were removed afterwards.
 `main` moved while this branch was being finished (partner pages, the Anime Art Academy
 feature, the radio listening guide, plus small changes in `lib/contributors/publish.ts`
 and `lib/contributors/repo.ts`). The branch was rebased onto `940e4ad` with no conflicts:
-the nine commits sit on top of the new main, and main's `jsonb_build_object` casts and this
+the ten commits sit on top of the new main, and main's `jsonb_build_object` casts and this
 branch's mention sync both survive in `lib/contributors/publish.ts`.
 
 Re-verified after the rebase, not assumed:
