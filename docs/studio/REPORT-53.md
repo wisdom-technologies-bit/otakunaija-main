@@ -539,3 +539,71 @@ at, optional expiry, optional archived at.
 - Browser, writer at 360x740 and 1280x900 (real contributor cookie): the note appears at
   the top of the dashboard, dated, with no horizontal overflow. Archived and expired notes
   do not appear.
+
+---
+
+## The final pass
+
+### Baseline: old posts still render exactly as they did
+
+`scripts/verify/baseline-diff-53.mjs` builds `main` in a worktree on port 3211, serves the
+same database, and compares the article body text of both servers in a real browser,
+reading the same node the reader sees (`[data-studio-article]` for JSON posts, the legacy
+`.prose-anime` for markdown). Sidebar and other time-dependent furniture is excluded, so a
+difference would mean a rendering difference, not a clock.
+
+Result on 2026-12-11:
+
+```
+baseline-stage2-check:                        IDENTICAL (142 chars, 2f4be3384a63 vs 2f4be3384a63)
+solo-leveling-season-3-everything-we-know:    IDENTICAL (791 chars, af61ca5d0206 vs af61ca5d0206)
+best-shonen-anime-for-beginners:              IDENTICAL (416 chars, 61edd22cd60e vs 61edd22cd60e)
+```
+
+The first is a Stage 1/2 JSON document (heading, marks, link, callout, bullet list,
+subheading); the other two are markdown posts. The baseline worktree and the throwaway
+post were removed afterwards.
+
+### Where the work stands
+
+| Part | State | Commit |
+| --- | --- | --- |
+| 1. Entity database, importer, `/topics`, contributor suggestions | done | `7e3f4c5` |
+| 2. Admin studio on the same editor, redirects, media library, link verdicts | done | `8fd9571` |
+| 3. Mentions in the editor, stored as ids, resolved at render | done | `9da632f` |
+| 4. Infobox, timeline, comparison, nested spoilers | done | `3eebec8` |
+| 5. Hover cards, mentioned-in module, related by subject | done | `6df221e` |
+| 6. Writers' handbook, editor broadcasts | done | `27f49dc` |
+
+### Final verification
+
+- `npx tsc --noEmit`: 3 errors, all pre-existing and untouched by this work —
+  `app/(admin)/admin/anilist-backfill/page.tsx:8`, `components/poll-detail-client.tsx:55`,
+  `components/ui/chart.tsx:53`.
+- `npx vitest run` with `.env.local` and local Postgres: **1039 passed, 3 failed, 14
+  skipped** across 96 files. The 3 failures are `lib/news/rewrite.test.ts`
+  (`findVerbatimOverlap` twice, and the mocked-Groq retry test), which fail on `main` too.
+- `npx next build`: clean.
+- Browser checks, each recorded in its part's section above: admin studio at 1280x900 and
+  360x740 (mentions, the three blocks, editing a block in place), reader at 1280x900
+  (hover card, mentioned-in module, related by subject, nested spoilers), reader at
+  360x740 (bottom sheet at 740/740, no hover card, no overflow), admin broadcasts at
+  1280x900, contributor dashboard banner at both widths, handbook at both widths.
+
+### Known limits, stated rather than hidden
+
+1. **A mention does not survive a round trip through markdown.** The markdown fallback is
+   the label on purpose (RSS, newsletter and search cannot resolve entity ids), so
+   JSON -> markdown -> JSON keeps the words and loses the link. The JSON is the record; the
+   markdown is a projection.
+2. **The entity page's "articles that mention this" list is not paginated beyond 12 per
+   page.** Fine at the current size; a topic with hundreds of articles would want a
+   "load more".
+3. **Broadcasts are not emailed.** They appear on the dashboard for signed-in writers. A
+   writer who never signs in does not see them; emailing would need the newsletter sender,
+   which this work is not allowed to touch.
+4. **The hover card is article-only.** Entity pages show their own links without it, since
+   the reader is already on a topic page.
+5. **`/api/entities/terms` is fetched once per editor session with `force-cache`.** A newly
+   approved entity appears in the picker on the next session, not mid-article. The picker
+   itself always searches live.
