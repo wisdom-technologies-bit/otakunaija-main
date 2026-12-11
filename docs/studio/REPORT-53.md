@@ -607,3 +607,48 @@ post were removed afterwards.
 5. **`/api/entities/terms` is fetched once per editor session with `force-cache`.** A newly
    approved entity appears in the picker on the next session, not mid-article. The picker
    itself always searches live.
+
+---
+
+## After the rebase onto the new main
+
+`main` moved while this branch was being finished (partner pages, the Anime Art Academy
+feature, the radio listening guide, plus small changes in `lib/contributors/publish.ts`
+and `lib/contributors/repo.ts`). The branch was rebased onto `940e4ad` with no conflicts:
+the nine commits sit on top of the new main, and main's `jsonb_build_object` casts and this
+branch's mention sync both survive in `lib/contributors/publish.ts`.
+
+Re-verified after the rebase, not assumed:
+
+- Article rendering is byte-identical to the baseline captured from `main`. The body text
+  digests match exactly: `solo-leveling-season-3-everything-we-know` `af61ca5d0206`,
+  `best-shonen-anime-for-beginners` `61edd22cd60e`, and the Stage 1/2 JSON post
+  `2f4be3384a63`.
+- Full suite: **1064 passed, 3 failed, 14 skipped** across 98 files. The 3 are the
+  pre-existing `lib/news/rewrite.test.ts` failures.
+- `npx next build` clean; `npx tsc --noEmit` still only the three pre-existing errors.
+- Browser: the mention picker inserts at 1280x900; all three layout blocks insert and edit
+  at 1280x900 and 360x740; the writer banner shows at both widths; main's new pages
+  (`/learn-how-to-draw-anime`, `/japanese-voice-actor-radio`) return 200 alongside
+  `/topics` and `/contributors/handbook`.
+
+### One more honesty fix: background failures are named, not swallowed
+
+While checking the rebase I found four `.catch(() => {})` sites in
+`app/actions/studio-editor.ts` and two in `lib/contributors/publish.ts` that discarded
+errors from mention sync, revision checkpoints, slug-change redirects, push notifications
+and the submission receipt email. None of those may fail the writer's action, but a silent
+catch hides a real bug forever.
+
+`lib/log-once.ts` now provides `logOnce(scope, error)`: logs the first occurrence of each
+distinct message, drops repeats, and never throws (so it is safe inside `.catch`). Each
+site is scoped by what it is, not by who calls it:
+
+- `studio-editor.ts:248,433` and `publish.ts:199,202,316` — `logOnce("mentions", …)`
+- `studio-editor.ts:163,261,379,621,666` — `logOnce("studio-revision", …)`
+- `studio-editor.ts:268` — `logOnce("studio-email", …)`
+- `studio-editor.ts:436` — `logOnce("studio-redirect", …)`
+- `studio-editor.ts:440,512` — `logOnce("push", …)`
+
+`tests/lib/log-once.test.ts` holds the contract: first occurrence logged, scopes kept
+apart, non-Error values accepted, and no throw even when `console.error` itself throws.

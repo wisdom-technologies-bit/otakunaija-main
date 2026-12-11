@@ -19,6 +19,12 @@ import { resolveReadTime, countWords, validOverride } from "@/lib/studio/read-ti
 import { normaliseTags, MAX_CONTRIBUTOR_TAGS } from "@/lib/studio/tags"
 import { sql } from "@/lib/db"
 import { checkMentions, syncMentions } from "@/lib/studio/mentions"
+import { logOnce } from "@/lib/log-once"
+
+/**
+ * A revision checkpoint that could not be written must not fail the save or the
+ * submission, but it must not vanish either: log the first of each message.
+ */
 import { getCurrentSession } from "@/lib/auth"
 import { requireContributorForAction } from "@/lib/contributors/session"
 import {
@@ -154,7 +160,7 @@ export async function saveStudioDraftAction(
     contentMd: prepared.markdown,
     wordCount: saved.word_count,
     reason: "autosave_checkpoint",
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-revision", error))
 
   return { ok: true, message: "Saved", savedAt: Date.now(), wordCount: saved.word_count, version: saved.version }
 }
@@ -239,7 +245,7 @@ export async function submitStudioForReviewAction(id: number, payload: Payload):
   // Mentions for the submission itself, so the review screen can show them and
   // a pending suggestion the writer used is visible while it waits.
   const submissionMentions = await checkMentions(prepared.doc, { contributorId: contributor.id })
-  await syncMentions("submission", id, submissionMentions.mentions).catch(() => {})
+  await syncMentions("submission", id, submissionMentions.mentions).catch((error) => logOnce("mentions", error))
 
   void recordRevision({
     entityType: "submission",
@@ -252,14 +258,14 @@ export async function submitStudioForReviewAction(id: number, payload: Payload):
     contentMd: prepared.markdown,
     wordCount: submitted.word_count,
     reason: "submit",
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-revision", error))
 
   void sendSubmissionReceivedEmail({
     to: contributor.email,
     title: prepared.meta.title,
     submissionId: submitted.id,
     siteUrl: newsletterConfig().siteUrl,
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-email", error))
 
   revalidatePath("/contributor")
   revalidatePath("/contributor/articles")
@@ -370,7 +376,7 @@ export async function saveAdminStudioDocAction(
     contentMd: prepared.markdown,
     wordCount: prepared.wordCount,
     reason: "admin_edit",
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-revision", error))
 
   revalidatePath("/admin/posts")
   revalidatePath(`/admin/posts/${postId}/edit`)
@@ -424,14 +430,14 @@ export async function publishAdminStudioDocAction(postId: number, payload: Paylo
 
   // Mentions come from the validated document, never from the client.
   const mentionCheck = await checkMentions(prepared.doc)
-  await syncMentions("post", post.id, mentionCheck.mentions).catch(() => {})
+  await syncMentions("post", post.id, mentionCheck.mentions).catch((error) => logOnce("mentions", error))
 
   if (before[0]?.slug && before[0].slug !== post.slug) {
-    await recordSlugChange(post.id, before[0].slug, post.slug).catch(() => {})
+    await recordSlugChange(post.id, before[0].slug, post.slug).catch((error) => logOnce("studio-redirect", error))
     revalidatePath(`/blog/${before[0].slug}`)
   }
 
-  void enqueuePushEvent("post", post.id).catch(() => {})
+  void enqueuePushEvent("post", post.id).catch((error) => logOnce("push", error))
   revalidatePath("/blog")
   revalidatePath(`/blog/${post.slug}`)
   revalidatePath("/admin/posts")
@@ -503,7 +509,7 @@ export async function createAdminStudioPostAction(
     }
   }
 
-  void enqueuePushEvent("post", post.id).catch(() => {})
+  void enqueuePushEvent("post", post.id).catch((error) => logOnce("push", error))
   revalidatePath("/admin/posts")
   revalidatePath("/blog")
   return { ok: true, message: "Post created", wordCount: prepared.wordCount, postId: post.id }
@@ -612,7 +618,7 @@ export async function restoreStudioRevisionAction(
     contentMd: markdown,
     wordCount: saved.word_count,
     reason: "restore",
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-revision", error))
 
   return { ok: true, message: "Version restored", docJson: JSON.stringify(doc) }
 }
@@ -657,7 +663,7 @@ export async function restoreAdminStudioRevisionAction(
     contentMd: markdown,
     wordCount: revision.word_count,
     reason: "restore",
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-revision", error))
 
   revalidatePath(`/blog/${rows[0].slug}`)
   revalidatePath("/admin/posts")

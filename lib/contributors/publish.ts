@@ -15,6 +15,7 @@
 
 import { sql } from "@/lib/db"
 import { checkMentions, syncMentions, mentionedEntityIds } from "@/lib/studio/mentions"
+import { logOnce } from "@/lib/log-once"
 import { getEntityById, entityPaths } from "@/lib/entities/queries"
 import { revalidatePath } from "next/cache"
 import { resolveReadTime, countWords } from "@/lib/studio/read-time"
@@ -195,11 +196,11 @@ async function publishMentions(
 ): Promise<void> {
   void input
   if (!doc) {
-    await syncMentions("post", postId, []).catch(() => {})
+    await syncMentions("post", postId, []).catch((error) => logOnce("mentions", error))
     return
   }
   const check = await checkMentions(doc)
-  await syncMentions("post", postId, check.mentions).catch(() => {})
+  await syncMentions("post", postId, check.mentions).catch((error) => logOnce("mentions", error))
   for (const id of check.mentions.map((mention) => mention.entityId)) {
     const entity = await getEntityById(id)
     if (entity) for (const path of entityPaths(entity)) revalidatePath(path)
@@ -313,7 +314,7 @@ export async function unpublishContributorPost(input: {
   const affected = await sql`
     SELECT DISTINCT entity_id FROM entity_mentions WHERE source_type = 'post' AND source_id = ${postId}
   ` as unknown as { entity_id: number }[]
-  await syncMentions("post", postId, []).catch(() => {})
+  await syncMentions("post", postId, []).catch((error) => logOnce("mentions", error))
   for (const row of affected) {
     const entity = await getEntityById(Number(row.entity_id))
     if (entity) for (const path of entityPaths(entity)) revalidatePath(path)
