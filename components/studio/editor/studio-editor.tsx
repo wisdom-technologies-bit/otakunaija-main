@@ -56,6 +56,7 @@ import { StudioRenderer } from "@/components/studio/render/document"
 import { ImageUploader, type StudioImageValue } from "@/components/studio/media/image-uploader"
 import { LibraryPicker } from "@/components/studio/media/library-picker"
 import { Modal } from "@/components/studio/ui/modal"
+import { SHORTCUTS, SHORTCUT_GROUPS } from "@/lib/studio/shortcuts"
 import { TagInput } from "./tag-input"
 import { SlashMenu } from "./slash-menu"
 import { EntityMentionPicker, type MentionRange } from "./entity-picker"
@@ -199,6 +200,14 @@ export function StudioEditor(props: StudioEditorProps) {
   const [saveState, setSaveState] = useState<SaveState>("idle")
   const [message, setMessage] = useState<string>("")
   const [pane, setPane] = useState<"write" | "outline" | "preview" | "checks" | "history">("write")
+  /**
+   * Preview modes (prompt 54, Part 1.4). The preview renders through the SAME
+   * renderer the reader gets, at the width and theme the editor picks, so a
+   * floated figure or a narrow-rail layout can be checked before publishing.
+   * These two only affect the preview pane; the site theme is untouched.
+   */
+  const [previewWidth, setPreviewWidth] = useState<"desktop" | "mobile">("desktop")
+  const [previewTheme, setPreviewTheme] = useState<"light" | "dark">("dark")
   const [revisions, setRevisions] = useState<StudioRevisionSummary[] | null>(null)
   const [report, setReport] = useState<CheckReport | null>(null)
   // Stored JSON is normalised on read: drafts saved before link `title` was
@@ -247,6 +256,8 @@ export function StudioEditor(props: StudioEditorProps) {
   // Names on the site, for the auto-suggest rule. One request per session.
   const [entityTerms, setEntityTerms] = useState<{ id: number; type: string; name: string; terms: string[]; status: string }[]>([])
   const [embedDialogOpen, setEmbedDialogOpen] = useState(false)
+  /** The `?` sheet: the real shortcut list, from lib/studio/shortcuts.ts. */
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [conflict, setConflict] = useState<StudioConflictCopy | null>(null)
   // Admin only: the reason an editor is publishing past a blocking finding.
   const [overrideReason, setOverrideReason] = useState("")
@@ -291,6 +302,27 @@ export function StudioEditor(props: StudioEditorProps) {
     editable: !readOnly && !blocked,
     immediatelyRender: false,
     editorProps: {
+      // `?` opens the shortcut sheet; Mod-S saves now. Both are handled here so
+      // they work wherever the caret is, and neither inserts a character.
+      handleKeyDown: (view, event) => {
+        if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          const { state } = view
+          const { $from } = state.selection
+          const before = $from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc")
+          // Only an empty block: otherwise a writer typing "why?" gets a dialog.
+          if (before.trim().length === 0) {
+            event.preventDefault()
+            setShortcutsOpen(true)
+            return true
+          }
+        }
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+          event.preventDefault()
+          if (editor) void save(editor.getJSON() as StudioDoc)
+          return true
+        }
+        return false
+      },
       // Word and Docs paste their own stylesheet with the text; reduce it to the
       // structure the article schema knows before ProseMirror parses it.
       transformPastedHTML: (html) => cleanPastedHtml(html),
@@ -1078,7 +1110,56 @@ export function StudioEditor(props: StudioEditorProps) {
           ) : null}
 
           {pane === "checks" || pane === "history" ? null : (
-            <article className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
+            <div className="mb-3 flex flex-wrap items-center gap-1.5 text-[11px]" role="group" aria-label="Preview mode">
+              <button
+                type="button"
+                onClick={() => setPreviewWidth("desktop")}
+                aria-pressed={previewWidth === "desktop"}
+                className="studio-tap rounded border border-border px-2 py-1 aria-pressed:bg-primary/15 aria-pressed:text-primary"
+              >
+                Desktop
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewWidth("mobile")}
+                aria-pressed={previewWidth === "mobile"}
+                className="studio-tap rounded border border-border px-2 py-1 aria-pressed:bg-primary/15 aria-pressed:text-primary"
+              >
+                Mobile
+              </button>
+              <span className="mx-1 h-4 w-px bg-border" />
+              <button
+                type="button"
+                onClick={() => setPreviewTheme("light")}
+                aria-pressed={previewTheme === "light"}
+                className="studio-tap rounded border border-border px-2 py-1 aria-pressed:bg-primary/15 aria-pressed:text-primary"
+              >
+                Light
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewTheme("dark")}
+                aria-pressed={previewTheme === "dark"}
+                className="studio-tap rounded border border-border px-2 py-1 aria-pressed:bg-primary/15 aria-pressed:text-primary"
+              >
+                Dark
+              </button>
+              <span className="ml-auto text-muted-foreground">{previewWidth === "mobile" ? "360px" : "full width"}</span>
+            </div>
+          )}
+
+          {pane === "checks" || pane === "history" ? null : (
+            <div
+              data-preview-mode
+              className={`mx-auto rounded-xl border border-border ${
+                previewWidth === "mobile" ? "max-w-[360px]" : "max-w-none"
+              } ${previewTheme === "light" ? "bg-white text-neutral-900" : "bg-transparent text-foreground"} px-3 py-4`}
+            >
+            <article
+              className={`prose-anime prose ${
+                previewTheme === "dark" ? "prose-invert" : "prose-neutral"
+              } max-w-none prose-sm md:prose-base`}
+            >
               <h1 className="text-2xl font-bold">{meta.title || "Untitled"}</h1>
               <p className="mt-1 text-sm opacity-70">{meta.excerpt}</p>
               <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs opacity-60">
@@ -1091,6 +1172,7 @@ export function StudioEditor(props: StudioEditorProps) {
               </p>
               <StudioRenderer doc={doc as never} />
             </article>
+            </div>
           )}
 
           {pane === "checks" || pane === "history" ? null : (
@@ -1127,6 +1209,43 @@ export function StudioEditor(props: StudioEditorProps) {
           setImageDialogOpen(true)
         }}
       />
+
+      <Modal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        title="Keyboard shortcuts"
+        description="Everything the editor listens for."
+        size="md"
+        footer={
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(false)}
+            className="studio-tap rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground"
+          >
+            Done
+          </button>
+        }
+      >
+        <div className="space-y-4">
+          {SHORTCUT_GROUPS.map((group) => (
+            <section key={group.id} aria-labelledby={`shortcut-${group.id}`}>
+              <h3 id={`shortcut-${group.id}`} className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                {group.label}
+              </h3>
+              <dl className="mt-1.5 grid gap-1 text-sm sm:grid-cols-2">
+                {SHORTCUTS.filter((shortcut) => shortcut.group === group.id).map((shortcut) => (
+                  <div key={`${group.id}-${shortcut.keys}`} className="flex items-baseline justify-between gap-2 border-b border-border/50 pb-1">
+                    <dt>
+                      <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px]">{shortcut.keys}</kbd>
+                    </dt>
+                    <dd className="text-right text-xs text-muted-foreground">{shortcut.action}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          ))}
+        </div>
+      </Modal>
 
       <EmbedDialog
         open={embedDialogOpen}

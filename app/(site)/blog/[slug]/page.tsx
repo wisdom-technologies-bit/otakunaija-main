@@ -58,13 +58,17 @@ export async function generateMetadata({
   if (!post) return { title: "Post not found" }
 
   const cover = getCoverImage(post, 1200, 630)
+  // Prompt 54 Part 1.5: an editor can override the search title and description
+  // without changing the article's own headline. Null keeps today's behaviour.
+  const title = post.seo_title?.trim() || post.title
+  const description = post.seo_description?.trim() || post.excerpt
   return {
-    title: post.title,
-    description: post.excerpt,
+    title,
+    description,
     alternates: { canonical: `/blog/${post.slug}` },
     openGraph: {
-      title: post.title,
-      description: post.excerpt,
+      title,
+      description,
       type: "article",
       publishedTime: post.published_at,
       authors: [post.author],
@@ -73,8 +77,8 @@ export async function generateMetadata({
     },
     twitter: {
       card: "summary_large_image",
-      title: post.title,
-      description: post.excerpt,
+      title,
+      description,
       images: [cover],
     },
   }

@@ -1,29 +1,34 @@
 import type { Metadata } from "next"
 import Link from "next/link"
 import { BookOpen, Keyboard, Mail } from "lucide-react"
+import { StudioRenderer } from "@/components/studio/render/document"
+import { HandbookFeedback } from "@/components/contributors/handbook-feedback"
+import { ReplayTourButton } from "@/components/studio/onboarding-tour"
+import { listPublishedHandbookPages } from "@/lib/contributors/handbook"
+import { formatReleaseDate } from "@/lib/format-date"
 import { BODY_MIN_WORDS, EXCERPT_MAX, EXCERPT_MIN, TAGS_MAX, TITLE_MAX } from "@/lib/contributors/constants"
+import { SHORTCUTS } from "@/lib/studio/shortcuts"
 
 export const metadata: Metadata = {
   title: "Guidelines and help",
   robots: { index: false, follow: false },
 }
 
-const SHORTCUTS = [
-  { keys: "# then space", action: "Heading 2" },
-  { keys: "## then space", action: "Heading 3" },
-  { keys: "- then space", action: "Bulleted list" },
-  { keys: "1. then space", action: "Numbered list" },
-  { keys: "> then space", action: "Quote" },
-  { keys: "---", action: "Divider" },
-  { keys: "**text**", action: "Bold" },
-  { keys: "*text*", action: "Italic" },
-  { keys: "`text`", action: "Inline code" },
-  { keys: "[text](url)", action: "Link" },
-  { keys: "/", action: "Insert menu" },
-  { keys: "?", action: "Keyboard shortcuts" },
-]
+/**
+ * Help, inside the dashboard shell.
+ *
+ * Prompt 54 moved the handbook out of JSX and into `handbook_pages`. This page
+ * is the writer-facing copy: every published section, rendered through the same
+ * renderer the article uses, with the same "Was this helpful?" widget, plus the
+ * checklist, the real shortcut sheet (read from lib/studio/shortcuts.ts, the
+ * same list the editor's `?` dialog shows) and how to reach an editor.
+ *
+ * The public copy at /contributors/handbook stays public and stays in sync,
+ * because both read the same rows.
+ */
+export default async function HelpPage() {
+  const pages = await listPublishedHandbookPages()
 
-export default function HelpPage() {
   return (
     <div className="space-y-6">
       <header>
@@ -45,11 +50,11 @@ export default function HelpPage() {
           <li>Do not copy another outlet. The checks compare your draft against recent articles.</li>
         </ul>
         <p className="mt-2 text-xs text-muted-foreground">
-          The full public guidelines are at{" "}
+          The public guidelines are at{" "}
           <Link href="/contributors/guidelines" className="underline underline-offset-2">
             /contributors/guidelines
           </Link>
-          , and the studio itself is documented block by block in the{" "}
+          . The handbook below is the same text as the public{" "}
           <Link href="/contributors/handbook" className="underline underline-offset-2">
             writers&rsquo; handbook
           </Link>
@@ -61,6 +66,10 @@ export default function HelpPage() {
         <h2 id="keys-heading" className="flex items-center gap-2 font-display text-sm font-semibold">
           <Keyboard className="h-4 w-4 text-primary" aria-hidden="true" /> Shortcuts
         </h2>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Press <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[11px]">?</kbd> in the
+          editor for this list in a dialog.
+        </p>
         <dl className="mt-2 grid gap-1.5 text-sm sm:grid-cols-2">
           {SHORTCUTS.map((shortcut) => (
             <div key={shortcut.keys} className="flex items-baseline justify-between gap-3 border-b border-border/60 pb-1">
@@ -71,6 +80,29 @@ export default function HelpPage() {
             </div>
           ))}
         </dl>
+      </section>
+
+      <section aria-labelledby="handbook-heading" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 id="handbook-heading" className="font-display text-lg font-semibold">
+            The handbook
+          </h2>
+          <ReplayTourButton />
+        </div>
+        {pages.map((page) => (
+          <article key={page.slug} id={page.slug} className="studio-card p-4">
+            <h3 className="font-display text-base font-semibold">{page.title}</h3>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {page.updatedAt.getTime() > 0 ? `Last updated ${formatReleaseDate(page.updatedAt)}` : "Original handbook text"}
+            </p>
+            <div className="prose-anime prose prose-invert mt-3 max-w-none prose-sm">
+              <StudioRenderer doc={page.bodyJson as { type?: string; content?: never[] }} />
+            </div>
+            <div className="mt-4">
+              <HandbookFeedback pageSlug={page.slug} />
+            </div>
+          </article>
+        ))}
       </section>
 
       <section aria-labelledby="contact-heading" className="studio-card p-4">

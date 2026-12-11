@@ -6,6 +6,7 @@ import { SiteFooter } from "@/components/site-footer"
 import { ContributorMarkdown } from "@/components/contributors/contributor-markdown"
 import { EntityInfobox, EntityTypeBadge } from "@/components/topics/entity-infobox"
 import { articlesForEntity, entitiesAvailable, relatedEntities, resolveEntityBySlug } from "@/lib/entities/queries"
+import { EntityArticleList } from "@/components/topics/entity-article-list"
 import { isEntityType, ENTITY_TYPE_LABELS, type EntityType } from "@/lib/entities/types"
 import { sql } from "@/lib/db"
 import { formatDate } from "@/lib/post-meta"
@@ -145,19 +146,12 @@ export default async function EntityPage({
               {articles.rows.length === 0 ? (
                 <p className="mt-2 text-sm text-muted-foreground">No published article mentions this yet.</p>
               ) : (
-                <ul className="mt-3 divide-y divide-border">
-                  {articles.rows.map((article) => (
-                    <li key={article.id} className="py-3">
-                      <Link href={`/blog/${article.slug}`} className="font-medium hover:underline">
-                        {article.title}
-                      </Link>
-                      <p className="mt-0.5 text-xs text-muted-foreground">
-                        {formatDate(article.publishedAt)}
-                        {article.excerpt ? ` · ${article.excerpt.slice(0, 140)}` : ""}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
+                <EntityArticleList
+                  entityId={entity.id}
+                  initialRows={articles.rows}
+                  total={articles.total}
+                  pageSize={12}
+                />
               )}
               {pages > 1 ? (
                 <nav className="mt-4 flex items-center justify-between text-sm" aria-label="Pages">

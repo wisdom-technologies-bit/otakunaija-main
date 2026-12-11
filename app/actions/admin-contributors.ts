@@ -24,6 +24,7 @@ import {
   unpublishContributorPost,
 } from "@/lib/contributors/publish"
 import { afterPostPublish, afterPostUnpublish } from "@/lib/posts-publish"
+import { openComments } from "@/lib/contributors/comments"
 import {
   sendApprovedEmail,
   sendChangesRequestedEmail,
@@ -124,11 +125,15 @@ export async function requestChangesAction(
 
   const contributor = await getContributorById(submission.contributor_id)
   if (contributor) {
+    // Bundle the open inline comments into the email, so the writer does not have
+    // to open the studio to find out what the note is about.
+    const openThread = await openComments(id)
     void sendChangesRequestedEmail({
       to: contributor.email,
       title: submission.title,
       note,
       siteUrl: newsletterConfig().siteUrl,
+      comments: openThread.map((comment) => ({ quote: comment.anchor.quote, body: comment.body })),
     }).catch(() => {})
   }
 

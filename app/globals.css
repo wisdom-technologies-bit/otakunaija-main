@@ -342,3 +342,13 @@ details[data-spoiler] details[data-spoiler] > summary {
   font-weight: 500;
   font-size: 0.8125rem;
 }
+
+/* Inline review comments (prompt 54, Part 1.2).
+   Painted through the CSS Custom Highlight API so the document stays React's:
+   nothing is wrapped, moved or re-created in the DOM. */
+::highlight(review-comment) {
+  background-color: color-mix(in oklab, var(--primary, #f59e0b) 30%, transparent);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 2px;
+}

@@ -161,13 +161,36 @@ export async function sendChangesRequestedEmail(input: {
   title: string
   note: string
   siteUrl: string
+  /**
+   * The open inline comments, so "request changes" carries the whole picture and
+   * not only the summary note (prompt 54, Part 1.2). Each is plain text.
+   */
+  comments?: { quote: string; body: string }[]
 }): Promise<ContributorEmailResult> {
+  const commentBlock =
+    input.comments && input.comments.length > 0
+      ? paragraph(
+          `${input.comments.length} inline ${input.comments.length === 1 ? "comment" : "comments"} on your text:`,
+        ) +
+        input.comments
+          .slice(0, 10)
+          .map(
+            (comment, index) =>
+              paragraph(
+                `${index + 1}. ${comment.quote ? `“${escapeHtml(comment.quote.slice(0, 120))}” — ` : ""}${escapeHtml(
+                  comment.body.slice(0, 300),
+                )}`,
+              ),
+          )
+          .join("")
+      : ""
+
   return send({
     to: input.to,
     subject: "Changes requested on your submission",
     title: "An editor asked for changes",
     intro: `“${escapeHtml(input.title)}” needs a small change before it can be published.`,
-    body: quote(input.note),
+    body: quote(input.note) + commentBlock,
     cta: { label: "Edit your submission", url: `${input.siteUrl}/contributor` },
     tag: "changes-requested",
   })
@@ -196,5 +219,34 @@ export async function sendSuspendedEmail(input: { to: string; reason?: string })
     intro: "Your contributor account has been suspended, so you cannot sign in or submit new articles.",
     body: input.reason ? quote(input.reason) : paragraph("Reply to this email if you think this is a mistake."),
     tag: "suspended",
+  })
+}
+
+/**
+ * The optional email copy of an editor's broadcast (prompt 54, Part 1.3).
+ *
+ * Same helper, same look, same one-recipient-per-send rule as every other
+ * contributor email. The reason line is not decoration: a writer who gets mail
+ * from the studio should be able to see in the first two lines why.
+ */
+export async function sendBroadcastEmail(input: {
+  to: string
+  title: string
+  body: string
+  level: string
+  siteUrl: string
+}): Promise<ContributorEmailResult> {
+  const reason =
+    input.level === "urgent"
+      ? "An urgent note from the OtakuNaija editors. You are getting this because you write for us."
+      : "A note from the OtakuNaija editors. You are getting this because you write for us."
+  return send({
+    to: input.to,
+    subject: `[Studio] ${input.title}`.slice(0, 120),
+    title: escapeHtml(input.title),
+    intro: reason,
+    body: paragraph(escapeHtml(input.body).replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br />")),
+    cta: { label: "Open your dashboard", url: `${input.siteUrl}/contributor` },
+    tag: "broadcast",
   })
 }

@@ -34,6 +34,13 @@ export type Post = {
   /** Set on posts published through the contributor program. */
   contributor_id?: number | null
   submission_id?: number | null
+  /** Reader overrides (reader-54). Null keeps today's title/excerpt behaviour. */
+  seo_title?: string | null
+  seo_description?: string | null
+  /** Set only by substantive edits and corrections, never by a view count. */
+  last_modified_at?: string | null
+  /** While set and in the future, the article carries a "Breaking" badge. */
+  breaking_until?: string | null
 }
 
 export const CATEGORIES = ["Shonen", "Romance", "Action", "Guides"] as const

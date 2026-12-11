@@ -39,6 +39,40 @@ export function AdminMetaPanel({
     setSlugDraft(meta.slug ?? "")
   }, [meta.slug])
 
+  /**
+   * Live slug availability (prompt 54, Part 1.5).
+   *
+   * Debounced, and it reports the three things an editor actually needs: taken
+   * by a live article, shadowing an existing redirect, or a reserved word. A
+   * failed request says nothing rather than claiming the slug is free.
+   */
+  const [slugCheck, setSlugCheck] = useState<{ status: string; message: string } | null>(null)
+  useEffect(() => {
+    const value = slugDraft.trim()
+    if (!value) {
+      setSlugCheck(null)
+      return
+    }
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(
+          `/api/studio/slug-check?slug=${encodeURIComponent(value)}&postId=${postId ?? 0}`,
+          { signal: controller.signal },
+        )
+        if (!response.ok) return
+        const body = (await response.json()) as { status: string; message: string }
+        setSlugCheck(body)
+      } catch {
+        // Aborted or offline: leave the previous verdict alone.
+      }
+    }, 400)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [slugDraft, postId])
+
   return (
     <section className="mt-4 space-y-3 rounded-xl border border-border bg-card/40 p-3">
       <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Publishing</h3>
@@ -58,6 +92,19 @@ export function AdminMetaPanel({
           <span className="mt-0.5 block text-[11px] text-muted-foreground">
             {slugNotice ?? "/blog/<slug>. Changing a live post's slug creates a redirect."}
           </span>
+          {slugCheck ? (
+            <span
+              className={`mt-0.5 block text-[11px] ${
+                slugCheck.status === "available"
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-amber-600 dark:text-amber-400"
+              }`}
+              role="status"
+              data-slug-status={slugCheck.status}
+            >
+              {slugCheck.message}
+            </span>
+          ) : null}
         </label>
 
         <label className="block">

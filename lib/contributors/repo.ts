@@ -36,6 +36,8 @@ export type ContributorRow = {
   created_at: string
   last_login_at: string | null
   notes: string | null
+  /** First-run tour completion (reader-54). Null until the writer finishes or skips it. */
+  onboarded_at?: string | null
 }
 
 export type SubmissionStatus =

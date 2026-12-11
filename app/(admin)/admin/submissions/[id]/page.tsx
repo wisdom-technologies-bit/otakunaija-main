@@ -21,12 +21,14 @@ import { cachedLinksFor, verdictFor } from "@/lib/studio/link-checks-store"
 import { runLinkCheckAction } from "@/app/actions/studio-admin"
 import { formatDate } from "@/lib/posts"
 import { cn } from "@/lib/utils"
+import { CommentsPanel } from "@/components/studio/review/comments-panel"
+import { listComments } from "@/lib/contributors/comments"
 
 export const metadata = { title: "Review submission" }
 export const dynamic = "force-dynamic"
 
 export default async function AdminSubmissionPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireAdminSession()
+  const adminSession = await requireAdminSession()
   const { id } = await params
   const submissionId = Number(id)
   if (!Number.isInteger(submissionId) || submissionId <= 0) notFound()
@@ -36,6 +38,9 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
 
   const { submission, contributor, livePost } = detail
   const events = await listSubmissionEvents(submission.id)
+  // Inline review comments (prompt 54, Part 1.2). The admin session is already
+  // required at the top of this page; the query filters by that identity.
+  const comments = await listComments(submission.id, { role: "admin", email: adminSession.email })
   const similarity = submission.similarity
   const canReview = submission.status === "submitted" || submission.status === "changes_requested"
   const readMinutes = resolveReadTime(submission.word_count, submission.read_time_override ?? null)
@@ -116,11 +121,30 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
                 {readMinutes} min read
                 {(submission.tags ?? []).length > 0 ? ` · ${(submission.tags ?? []).map((tag) => `#${tag}`).join(" ")}` : ""}
               </p>
-              <div className="prose-anime prose prose-invert mt-4 max-w-none prose-sm md:prose-base">
+              <div
+                id="submission-document"
+                className="prose-anime prose prose-invert mt-4 max-w-none prose-sm md:prose-base"
+              >
                 <ContributorMarkdown markdown={submission.content_md} />
               </div>
             </div>
           </section>
+
+          <CommentsPanel
+            submissionId={submission.id}
+            role="admin"
+            rootSelector="#submission-document"
+            comments={comments.map((comment) => ({
+              id: comment.id,
+              anchor: { quote: comment.anchor.quote },
+              authorType: comment.authorType,
+              authorName: comment.authorName,
+              body: comment.body,
+              parentId: comment.parentId,
+              resolvedAt: comment.resolvedAt ? comment.resolvedAt.toISOString() : null,
+              createdAt: comment.createdAt.toISOString(),
+            }))}
+          />
 
           <section className="rounded-xl border border-border bg-card p-5">
             <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">

@@ -22,6 +22,24 @@ import MarkdownIt from "markdown-it"
 import { MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown"
 import type { Node as PMNode } from "@tiptap/pm/model"
 import { studioSchema, type StudioDoc } from "./schema"
+import { convertTopicLinksInDoc, normaliseTopicHref, TOPIC_LINK_BASE } from "./topic-links"
+
+/**
+ * Extra information the projection can carry.
+ *
+ * `entities` is the resolved map for the mentions in THIS document (id -> type
+ * and slug). With it, a mention projects as an absolute link to its topic page,
+ * which is what RSS and the newsletter need; without it the label is written as
+ * text, which is what search wants and what the stored `posts.content` keeps.
+ */
+export type MarkdownProjectionOptions = {
+  entities?: Record<number, { type: string; slug: string; name?: string }>
+}
+
+/** markdown -> JSON options: which topic links can be turned back into mentions. */
+export type MarkdownImportOptions = {
+  topicLinks?: Map<string, { entityId: number; label: string }>
+}
 
 type State = Parameters<typeof defaultMarkdownSerializer.nodes.paragraph>[0]
 type Ser = (state: State, node: PMNode, parent: PMNode, index: number) => void
@@ -216,7 +234,16 @@ const nodes: Record<string, Ser> = {
    * time an entity is renamed. The label is the whole point of storing one.
    */
   entityMention(state, node) {
-    state.write(String(node.attrs.label ?? ""))
+    const label = String(node.attrs.label ?? "")
+    const options = (state as unknown as { options?: MarkdownProjectionOptions }).options
+    const target = options?.entities?.[Number(node.attrs?.entityId ?? 0)]
+    if (!target) {
+      // No map: the label is the whole point of storing an id. See the note above.
+      state.write(label)
+      return
+    }
+    const href = `${TOPIC_LINK_BASE}/topics/${target.type}/${target.slug}`
+    state.write(`[${label.replace(/\]/g, "\\]")}](${href})`)
   },
 
   citationsList(state, node) {
@@ -247,10 +274,13 @@ const marks = {
 export const studioMarkdownSerializer = new MarkdownSerializer(nodes, marks)
 
 /** Canonical JSON -> derived markdown. */
-export function docToMarkdown(doc: StudioDoc | null | undefined): string {
+export function docToMarkdown(
+  doc: StudioDoc | null | undefined,
+  options: MarkdownProjectionOptions = {},
+): string {
   if (!doc) return ""
   const node = studioSchema.nodeFromJSON(doc)
-  return studioMarkdownSerializer.serialize(node, { tightLists: true }).trim() + "\n"
+  return studioMarkdownSerializer.serialize(node, { tightLists: true, ...options }).trim() + "\n"
 }
 
 // ---------------------------------------------------------------------------
@@ -460,14 +490,23 @@ function parseBlocks(cursor: Cursor, stop: string | null): JsonNode[] {
 }
 
 /** Markdown -> JSON. Never produces a node outside the schema. */
-export function markdownToDoc(markdown: string): StudioDoc {
+export function markdownToDoc(markdown: string, options: MarkdownImportOptions = {}): StudioDoc {
   const cursor: Cursor = { tokens: md.parse(markdown ?? "", {}), i: 0 }
   const content = parseBlocks(cursor, null)
-  return {
+  const doc = {
     type: "doc",
     content: content.length > 0 ? content : [{ type: "paragraph" }],
-  } as StudioDoc
+  }
+  // A topic link that resolves is put back as the mention node the editor
+  // inserted, so a markdown round trip keeps the link in the common case.
+  const converted = options.topicLinks
+    ? (convertTopicLinksInDoc(doc, options.topicLinks) as typeof doc)
+    : doc
+  return converted as unknown as StudioDoc
 }
+
+/** Normalises a topic link for the import map; re-exported for callers. */
+export { normaliseTopicHref }
 
 /**
  * Round-trip safety check used by the backfill path: convert markdown to JSON and
