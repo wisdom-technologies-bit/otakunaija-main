@@ -556,3 +556,18 @@ export async function listTagSuggestions(limit = 40): Promise<string[]> {
     return []
   }
 }
+
+/** Contributor names and ids, for a filter dropdown. Safe fields only. */
+export async function listContributorOptions(limit = 200): Promise<{ id: number; name: string }[]> {
+  try {
+    const rows = (await sql`
+      SELECT id, display_name FROM contributors
+       WHERE status IN ('active', 'paused')
+       ORDER BY display_name ASC
+       LIMIT ${Math.min(Math.max(limit, 1), 500)}
+    `) as { id: number; display_name: string | null }[]
+    return rows.map((row) => ({ id: Number(row.id), name: row.display_name ?? `Contributor ${row.id}` }))
+  } catch {
+    return []
+  }
+}

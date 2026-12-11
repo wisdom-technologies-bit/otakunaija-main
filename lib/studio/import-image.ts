@@ -34,6 +34,11 @@ export type ImportDeps = {
   resolver?: DnsResolver
   transport?: SafeFetchTransport
   limit?: number
+  /**
+   * TEST ONLY, and dead in production: lets the end-to-end test point the
+   * importer at a loopback fixture server. See SafeFetchOptions.
+   */
+  allowPrivateHosts?: boolean
 }
 
 /** Hosts that must never be fetched, however the URL is written. */
@@ -87,6 +92,7 @@ export async function fetchRemoteImage(url: URL, deps: ImportDeps = {}): Promise
       headers: { accept: "image/*", "user-agent": USER_AGENT },
       resolver: deps.resolver,
       transport: deps.transport,
+      allowPrivateHosts: deps.allowPrivateHosts,
     })
   } catch (error) {
     return refusal(error)

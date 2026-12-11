@@ -49,6 +49,10 @@ export default function HelpPage() {
           <Link href="/contributors/guidelines" className="underline underline-offset-2">
             /contributors/guidelines
           </Link>
+          , and the studio itself is documented block by block in the{" "}
+          <Link href="/contributors/handbook" className="underline underline-offset-2">
+            writers&rsquo; handbook
+          </Link>
           .
         </p>
       </section>

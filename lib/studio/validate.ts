@@ -99,6 +99,10 @@ const ATTR_ALLOWLIST: Record<string, string[]> = {
   embed: ["provider", "id"],
   citation: ["index"],
   citationsList: ["items"],
+  entityMention: ["entityId", "label"],
+  infobox: ["title", "entityId", "rows"],
+  timeline: ["title", "items"],
+  comparison: ["title", "columns", "rows"],
   codeBlock: ["language"],
   orderedList: ["start", "type"],
   table: [],
@@ -122,6 +126,10 @@ const NODE_LABELS: Record<string, string> = {
   embed: "Embed",
   citation: "Citation",
   citationsList: "Sources list",
+  infobox: "Fact box",
+  timeline: "Timeline",
+  comparison: "Comparison table",
+  entityMention: "Mention",
   codeBlock: "Code block",
   bulletList: "Bullet list",
   orderedList: "Numbered list",
@@ -243,6 +251,98 @@ export function validateStudioDoc(input: unknown): ValidationResult {
           path,
           here,
         )
+      }
+    }
+
+    if (type === "entityMention") {
+      const entityId = attrs?.entityId
+      const label = attrs?.label
+      // The ID must be a positive integer, never a string, never a URL. A
+      // document that fails here is rejected rather than quietly rendered as
+      // text, because a mention pointing at nothing is worse than no mention.
+      if (typeof entityId !== "number" || !Number.isInteger(entityId) || entityId <= 0) {
+        fail(`${label} points at an entity that does not exist.`, "mention_id", path, here)
+      }
+      if (typeof label !== "string" || label.trim().length === 0 || label.length > 120) {
+        fail("A mention has no readable name.", "mention_label", path, here)
+      }
+    }
+
+    if (type === "infobox") {
+      const rows = attrs?.rows
+      if (!Array.isArray(rows)) {
+        fail(`${label} could not be read.`, "bad_infobox", path, here)
+      } else if (rows.length > 12) {
+        fail(`${label} has too many rows. Keep it to 12.`, "infobox_rows", path, here)
+      } else {
+        for (const row of rows) {
+          if (!isPlainObject(row) || typeof row.label !== "string" || typeof row.value !== "string") {
+            fail(`${label} has a row that is not a label and a value.`, "bad_infobox_row", path, here)
+            break
+          }
+          if (row.label.length > 60 || row.value.length > 200) {
+            fail(`${label} has a row that is too long.`, "infobox_row_long", path, here)
+            break
+          }
+        }
+      }
+      const title = attrs?.title
+      if (title !== undefined && (typeof title !== "string" || title.length > 80)) {
+        fail(`${label} needs a shorter title.`, "infobox_title", path, here)
+      }
+    }
+
+    if (type === "timeline") {
+      const items = attrs?.items
+      if (!Array.isArray(items)) {
+        fail(`${label} could not be read.`, "bad_timeline", path, here)
+      } else if (items.length > 20) {
+        fail(`${label} has too many entries. Keep it to 20.`, "timeline_items", path, here)
+      } else {
+        for (const item of items) {
+          if (!isPlainObject(item) || typeof item.date !== "string" || typeof item.label !== "string") {
+            fail(`${label} has an entry without a date and a label.`, "bad_timeline_item", path, here)
+            break
+          }
+          if (item.date.length > 40 || item.label.length > 120) {
+            fail(`${label} has an entry that is too long.`, "timeline_item_long", path, here)
+            break
+          }
+          const detail = item.detail
+          if (detail !== undefined && (typeof detail !== "string" || detail.length > 200)) {
+            fail(`${label} has an entry with too much detail.`, "timeline_detail", path, here)
+            break
+          }
+        }
+      }
+    }
+
+    if (type === "comparison") {
+      const columns = attrs?.columns
+      const rows = attrs?.rows
+      if (!Array.isArray(columns) || !Array.isArray(rows)) {
+        fail(`${label} could not be read.`, "bad_comparison", path, here)
+      } else if (columns.length < 2 || columns.length > 4) {
+        fail(`${label} needs two to four columns.`, "comparison_columns", path, here)
+      } else if (rows.length > 12) {
+        fail(`${label} has too many rows. Keep it to 12.`, "comparison_rows", path, here)
+      } else {
+        for (const column of columns) {
+          if (typeof column !== "string" || column.length > 40) {
+            fail(`${label} has a column name that is too long.`, "comparison_column", path, here)
+            break
+          }
+        }
+        for (const row of rows) {
+          if (!isPlainObject(row) || typeof row.label !== "string" || !Array.isArray(row.values)) {
+            fail(`${label} has a row that is not a label and a set of values.`, "bad_comparison_row", path, here)
+            break
+          }
+          if (row.values.length !== columns.length || row.values.some((value) => typeof value !== "string" || value.length > 120)) {
+            fail(`${label} has a row that does not line up with the columns.`, "comparison_row", path, here)
+            break
+          }
+        }
       }
     }
 

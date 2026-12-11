@@ -14,6 +14,10 @@
  */
 
 import { sql } from "@/lib/db"
+import { checkMentions, syncMentions, mentionedEntityIds } from "@/lib/studio/mentions"
+import { logOnce } from "@/lib/log-once"
+import { getEntityById, entityPaths } from "@/lib/entities/queries"
+import { revalidatePath } from "next/cache"
 import { resolveReadTime, countWords } from "@/lib/studio/read-time"
 import { pickUniqueSlug, slugifyTitle } from "@/lib/news/slug"
 import { sanitizeContributorMarkdown } from "./markdown"
@@ -122,6 +126,7 @@ export async function approveAndPublish(input: PublishInput): Promise<PublishOut
 
     const row = rows[0]
     if (!row) return { ok: false, reason: "not_reviewable" }
+    await publishMentions(row.post_id, submission.content_json, input)
     return { ok: true, postId: row.post_id, slug: row.slug, submissionId: submission.id }
   }
 
@@ -175,7 +180,31 @@ export async function approveAndPublish(input: PublishInput): Promise<PublishOut
 
   const row = rows[0]
   if (!row) return { ok: false, reason: "not_reviewable" }
+  await publishMentions(row.post_id, submission.content_json, input)
   return { ok: true, postId: row.post_id, slug: row.slug, submissionId: submission.id }
+}
+
+/**
+ * Recomputes the mention graph for a just-published post, from the stored
+ * document (never from anything the client sent), and revalidates the entity
+ * pages it affects.
+ */
+async function publishMentions(
+  postId: number,
+  doc: unknown,
+  input: { contributorDisplayName?: string },
+): Promise<void> {
+  void input
+  if (!doc) {
+    await syncMentions("post", postId, []).catch((error) => logOnce("mentions", error))
+    return
+  }
+  const check = await checkMentions(doc)
+  await syncMentions("post", postId, check.mentions).catch((error) => logOnce("mentions", error))
+  for (const id of check.mentions.map((mention) => mention.entityId)) {
+    const entity = await getEntityById(id)
+    if (entity) for (const path of entityPaths(entity)) revalidatePath(path)
+  }
 }
 
 export async function requestChanges(input: {
@@ -273,9 +302,23 @@ export async function unpublishContributorPost(input: {
              jsonb_build_object('post_id', (SELECT id FROM removed), 'slug', (SELECT slug FROM removed))
        WHERE EXISTS (SELECT 1 FROM updated)
     )
-    SELECT slug FROM removed
-  `) as unknown as { slug: string }[]
+    SELECT slug, id FROM removed
+  `) as unknown as { slug: string; id: number }[]
 
   if (rows.length === 0) return { ok: false }
+
+  // The post row is gone, so its mentions must go too: entity pages and the
+  // related module read entity_mentions, and a stale row would keep listing an
+  // article that no longer exists.
+  const postId = Number(rows[0].id)
+  const affected = await sql`
+    SELECT DISTINCT entity_id FROM entity_mentions WHERE source_type = 'post' AND source_id = ${postId}
+  ` as unknown as { entity_id: number }[]
+  await syncMentions("post", postId, []).catch((error) => logOnce("mentions", error))
+  for (const row of affected) {
+    const entity = await getEntityById(Number(row.entity_id))
+    if (entity) for (const path of entityPaths(entity)) revalidatePath(path)
+  }
+
   return { ok: true, slug: rows[0].slug }
 }

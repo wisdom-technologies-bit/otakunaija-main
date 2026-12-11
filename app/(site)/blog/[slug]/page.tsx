@@ -22,6 +22,10 @@ import { CommentsSection } from "@/components/comments/CommentsSection"
 import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
 import { StudioRenderer, extractHeadings, type StudioDocument } from "@/components/studio/render/document"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
+import { mentionedEntityIds } from "@/lib/studio/mentions"
+import { entityLinkMap, entitiesForPost, relatedPostsByEntity } from "@/lib/entities/queries"
+import { ENTITY_TYPE_LABELS } from "@/lib/entities/types"
+import MentionCardsLazy from "@/components/topics/mention-cards-lazy"
 import { resolveSlugRedirect } from "@/lib/studio/slug-redirects"
 import { ArticleToc } from "@/components/studio/render/article-toc"
 import { ReadingProgress } from "@/components/studio/render/reading-progress"
@@ -92,6 +96,13 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   // Studio articles carry canonical JSON; posts written before the studio have
   // content_json === null and keep the exact markdown path below.
   const studioDoc = (post.content_json ? normalizeStoredDoc(post.content_json) : null) as StudioDocument | null
+  // One query for the whole article: a mention is stored as an ID, so the link
+  // is resolved here, at render time, and a renamed entity is always current.
+  const mentionMap = studioDoc ? await entityLinkMap(mentionedEntityIds(studioDoc)) : {}
+  // The module and the related list read the published rows, not the document,
+  // so both are one query each and neither can disagree with the links above.
+  const mentioned = await entitiesForPost(post.id)
+  const relatedBySubject = await relatedPostsByEntity(post.id, 3)
   const studioHeadings = studioDoc ? extractHeadings(studioDoc) : []
   const contributor = post.contributor_id ? await getContributorById(post.contributor_id) : null
   const authorUrl = contributor ? `https://otakunaija.name.ng/authors/${contributor.slug}` : "https://otakunaija.name.ng"
@@ -327,16 +338,58 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 />
               </div>
 
+              {relatedBySubject.length > 0 ? (
+                <section aria-labelledby="more-on-subject" className="mt-8">
+                  <h2 id="more-on-subject" className="font-display text-lg font-semibold">
+                    More about the same subjects
+                  </h2>
+                  <ul className="mt-3 divide-y divide-border/60">
+                    {relatedBySubject.map((item) => (
+                      <li key={item.id} className="py-2">
+                        <Link href={`/blog/${item.slug}`} className="font-medium hover:underline">
+                          {item.title}
+                        </Link>
+                        <p className="text-xs text-muted-foreground">
+                          {item.category} · shares {item.shared} {item.shared === 1 ? "subject" : "subjects"}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+
+              {mentioned.length > 0 ? (
+                <section aria-labelledby="mentioned-heading" className="mt-10 rounded-xl border border-border bg-card/40 p-4">
+                  <h2 id="mentioned-heading" className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
+                    Mentioned in this article
+                  </h2>
+                  <ul className="mt-3 flex flex-wrap gap-2">
+                    {mentioned.map((entity) => (
+                      <li key={entity.id}>
+                        <Link
+                          href={`/topics/${entity.type}/${entity.slug}`}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-sm hover:bg-muted"
+                        >
+                          <span className="text-xs text-muted-foreground">{ENTITY_TYPE_LABELS[entity.type]}</span>
+                          {entity.name}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+
               {studioDoc ? (
                 <div className="mt-8 xl:grid xl:grid-cols-[200px_minmax(0,1fr)] xl:gap-10">
                   <ArticleToc headings={studioHeadings} />
                   <div>
                     <ReadingProgress />
+                    {mentioned.length > 0 ? <MentionCardsLazy /> : null}
                     <div
                       data-studio-article
                       className="prose-anime prose prose-invert max-w-none prose-sm md:prose-base"
                     >
-                      <StudioRenderer doc={studioDoc} />
+                      <StudioRenderer doc={studioDoc} entities={mentionMap} />
                     </div>
                   </div>
                 </div>

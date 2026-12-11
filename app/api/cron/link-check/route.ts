@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { sql } from "@/lib/db"
 import { checkLinks, collectExternalLinks } from "@/lib/studio/link-check"
+import { linkKey } from "@/lib/studio/link-checks-store"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -70,7 +71,7 @@ async function handle(request: Request) {
     for (const result of results) {
       await sql`
         INSERT INTO studio_link_checks (post_id, url, status, ok, checked_at)
-        VALUES (${post.id}, ${result.href}, ${result.status}, ${result.ok}, now())
+        VALUES (${post.id}, ${linkKey(result.href)}, ${result.status}, ${result.ok}, now())
         ON CONFLICT (post_id, url) DO UPDATE
           SET status = EXCLUDED.status, ok = EXCLUDED.ok, checked_at = EXCLUDED.checked_at
       `

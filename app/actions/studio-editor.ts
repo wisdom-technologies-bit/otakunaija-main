@@ -18,6 +18,13 @@ import { createPost, updatePost, getAdminPostById } from "@/lib/admin-queries"
 import { resolveReadTime, countWords, validOverride } from "@/lib/studio/read-time"
 import { normaliseTags, MAX_CONTRIBUTOR_TAGS } from "@/lib/studio/tags"
 import { sql } from "@/lib/db"
+import { checkMentions, syncMentions } from "@/lib/studio/mentions"
+import { logOnce } from "@/lib/log-once"
+
+/**
+ * A revision checkpoint that could not be written must not fail the save or the
+ * submission, but it must not vanish either: log the first of each message.
+ */
 import { getCurrentSession } from "@/lib/auth"
 import { requireContributorForAction } from "@/lib/contributors/session"
 import {
@@ -41,6 +48,7 @@ import { docToMarkdown } from "@/lib/studio/serialize-markdown"
 import { recordSlugChange } from "@/lib/studio/slug-redirects"
 import { prepareStudio, parseDoc, type StudioPayload as Payload } from "@/lib/studio/prepare"
 import { hashContent } from "@/lib/studio/hash"
+import { recordCheckOverride, validOverrideReason, MIN_OVERRIDE_REASON } from "@/lib/studio/check-overrides"
 import {
   getRevision,
   listRevisionSummaries,
@@ -152,7 +160,7 @@ export async function saveStudioDraftAction(
     contentMd: prepared.markdown,
     wordCount: saved.word_count,
     reason: "autosave_checkpoint",
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-revision", error))
 
   return { ok: true, message: "Saved", savedAt: Date.now(), wordCount: saved.word_count, version: saved.version }
 }
@@ -234,6 +242,11 @@ export async function submitStudioForReviewAction(id: number, payload: Payload):
   })
   if (!submitted) return { ok: false, message: "This submission has already been sent for review." }
 
+  // Mentions for the submission itself, so the review screen can show them and
+  // a pending suggestion the writer used is visible while it waits.
+  const submissionMentions = await checkMentions(prepared.doc, { contributorId: contributor.id })
+  await syncMentions("submission", id, submissionMentions.mentions).catch((error) => logOnce("mentions", error))
+
   void recordRevision({
     entityType: "submission",
     entityId: id,
@@ -245,14 +258,14 @@ export async function submitStudioForReviewAction(id: number, payload: Payload):
     contentMd: prepared.markdown,
     wordCount: submitted.word_count,
     reason: "submit",
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-revision", error))
 
   void sendSubmissionReceivedEmail({
     to: contributor.email,
     title: prepared.meta.title,
     submissionId: submitted.id,
     siteUrl: newsletterConfig().siteUrl,
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-email", error))
 
   revalidatePath("/contributor")
   revalidatePath("/contributor/articles")
@@ -363,7 +376,7 @@ export async function saveAdminStudioDocAction(
     contentMd: prepared.markdown,
     wordCount: prepared.wordCount,
     reason: "admin_edit",
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-revision", error))
 
   revalidatePath("/admin/posts")
   revalidatePath(`/admin/posts/${postId}/edit`)
@@ -379,19 +392,30 @@ export async function saveAdminStudioDocAction(
 }
 
 export async function publishAdminStudioDocAction(postId: number, payload: Payload): Promise<StudioSubmitResult> {
-  await requireAdmin()
+  const admin = await requireAdmin()
 
   const prepared = prepareStudio(payload, "admin")
   if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
-  // Alt text, credit and the other blockers are enforced here for admins too:
-  // a live article with an undescribed image is a published defect.
+  // Alt text, credit and the other blockers are enforced here for admins too,
+  // but an editor may override them WITH A REASON, which is recorded. The
+  // difference from a contributor is the recorded override, never a silent pass.
   if (prepared.report.blocking.length > 0) {
-    return {
-      ok: false,
-      message: "These must be fixed before publishing.",
-      failures: prepared.report.blocking.map((finding) => finding.message),
-      locate: prepared.report.blocking[0]?.locate,
+    const reason = validOverrideReason(payload.checkOverride)
+    if (!reason) {
+      return {
+        ok: false,
+        message: `These must be fixed before publishing. An editor can publish anyway by giving a reason (at least ${MIN_OVERRIDE_REASON} characters).`,
+        failures: prepared.report.blocking.map((finding) => finding.message),
+        locate: prepared.report.blocking[0]?.locate,
+      }
     }
+    await recordCheckOverride({
+      postId,
+      submissionId: null,
+      actor: admin.email ?? "admin",
+      reason,
+      findings: prepared.report.blocking,
+    })
   }
 
   // The slug before this save, so a rename can leave a redirect behind.
@@ -404,12 +428,16 @@ export async function publishAdminStudioDocAction(postId: number, payload: Paylo
     return { ok: false, message: "That post could not be published. It may have been deleted." }
   }
 
+  // Mentions come from the validated document, never from the client.
+  const mentionCheck = await checkMentions(prepared.doc)
+  await syncMentions("post", post.id, mentionCheck.mentions).catch((error) => logOnce("mentions", error))
+
   if (before[0]?.slug && before[0].slug !== post.slug) {
-    await recordSlugChange(post.id, before[0].slug, post.slug).catch(() => {})
+    await recordSlugChange(post.id, before[0].slug, post.slug).catch((error) => logOnce("studio-redirect", error))
     revalidatePath(`/blog/${before[0].slug}`)
   }
 
-  void enqueuePushEvent("post", post.id).catch(() => {})
+  void enqueuePushEvent("post", post.id).catch((error) => logOnce("push", error))
   revalidatePath("/blog")
   revalidatePath(`/blog/${post.slug}`)
   revalidatePath("/admin/posts")
@@ -433,12 +461,35 @@ export async function createAdminStudioPostAction(
   if (!prepared.ok) return { ok: false, message: prepared.message, locate: prepared.locate }
   if (!prepared.meta.title.trim()) return { ok: false, message: "Add a title before saving." }
   if (!prepared.meta.category) return { ok: false, message: "Pick a category before saving." }
+  let overrideReason: string | null = null
+  if (prepared.report.blocking.length > 0) {
+    overrideReason = validOverrideReason(payload.checkOverride)
+    if (!overrideReason) {
+      return {
+        ok: false,
+        message: `These must be fixed before publishing. An editor can publish anyway by giving a reason (at least ${MIN_OVERRIDE_REASON} characters).`,
+        failures: prepared.report.blocking.map((finding) => finding.message),
+        locate: prepared.report.blocking[0]?.locate,
+      }
+    }
+  }
 
   let post
   try {
     post = await createPost(postInputFromPrepared(prepared, prepared.doc))
   } catch {
     return { ok: false, message: "The post could not be created. Try again." }
+  }
+
+  if (overrideReason) {
+    const admin = await requireAdmin()
+    await recordCheckOverride({
+      postId: post.id,
+      submissionId: null,
+      actor: admin.email ?? "admin",
+      reason: overrideReason,
+      findings: prepared.report.blocking,
+    })
   }
 
   const newsId = options.newsId
@@ -458,7 +509,7 @@ export async function createAdminStudioPostAction(
     }
   }
 
-  void enqueuePushEvent("post", post.id).catch(() => {})
+  void enqueuePushEvent("post", post.id).catch((error) => logOnce("push", error))
   revalidatePath("/admin/posts")
   revalidatePath("/blog")
   return { ok: true, message: "Post created", wordCount: prepared.wordCount, postId: post.id }
@@ -567,7 +618,7 @@ export async function restoreStudioRevisionAction(
     contentMd: markdown,
     wordCount: saved.word_count,
     reason: "restore",
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-revision", error))
 
   return { ok: true, message: "Version restored", docJson: JSON.stringify(doc) }
 }
@@ -612,7 +663,7 @@ export async function restoreAdminStudioRevisionAction(
     contentMd: markdown,
     wordCount: revision.word_count,
     reason: "restore",
-  }).catch(() => {})
+  }).catch((error) => logOnce("studio-revision", error))
 
   revalidatePath(`/blog/${rows[0].slug}`)
   revalidatePath("/admin/posts")

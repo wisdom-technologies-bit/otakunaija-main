@@ -43,16 +43,23 @@ import {
   History,
   Slash,
   ListTree,
+  FolderOpen,
 } from "lucide-react"
 import { studioExtensions, emptyDoc, CALLOUT_KINDS, type StudioDoc } from "@/lib/studio/schema"
+import { ReactNodeViewRenderer } from "@tiptap/react"
+import type { Node as TiptapNode } from "@tiptap/core"
+import { ComparisonView, InfoboxView, TimelineView } from "./block-editors"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { docToMarkdown } from "@/lib/studio/serialize-markdown"
 import { runChecks, type CheckMeta, type CheckReport } from "@/lib/studio/checks"
 import { StudioRenderer } from "@/components/studio/render/document"
 import { ImageUploader, type StudioImageValue } from "@/components/studio/media/image-uploader"
+import { LibraryPicker } from "@/components/studio/media/library-picker"
 import { Modal } from "@/components/studio/ui/modal"
 import { TagInput } from "./tag-input"
 import { SlashMenu } from "./slash-menu"
+import { EntityMentionPicker, type MentionRange } from "./entity-picker"
+import { mentionSuggestions } from "@/lib/studio/checks/mentions"
 import { ConflictDialog } from "./conflict-dialog"
 import { OutlinePanel } from "./outline-panel"
 import { collectExternalLinks } from "@/lib/studio/link-extract"
@@ -64,6 +71,7 @@ import { clearSnapshot, readSnapshot, shouldOfferRecovery, snapshotKey, writeSna
 import type { BlockAction } from "@/lib/studio/blocks"
 import { automaticReadTime, resolveReadTime, MAX_OVERRIDE, MIN_OVERRIDE } from "@/lib/studio/read-time"
 import { useStudioChrome } from "@/components/studio/studio-shell"
+import { setMediaAssetDefaultsAction } from "@/app/actions/studio-media"
 import type { StudioConflictCopy } from "@/app/actions/studio-editor"
 
 type SaveState = "idle" | "saving" | "saved" | "error" | "offline"
@@ -123,8 +131,6 @@ export type StudioEditorProps = {
   /** Version history: list, and restore one version into the draft. */
   onListRevisions?: (docJson: string) => Promise<{ ok: boolean; revisions: StudioRevisionSummary[]; message?: string }>
   onRestoreRevision?: (revisionId: string) => Promise<{ ok: boolean; message: string; docJson?: string }>
-  /** Classic editor escape hatch, kept for one release. */
-  classicHref: string
   submitLabel?: string
   /** Who owns this draft, for the on-device snapshot key. */
   storageOwner?: string | number | null
@@ -176,6 +182,8 @@ export type StudioEditorPayload = {
   readTime?: number | null
   featured?: boolean
   trending?: boolean
+  /** Admin only: why this article may publish past a blocking finding. */
+  checkOverride?: string
 }
 
 /** Local snapshot debounce. Cheap, so it can be short. */
@@ -184,7 +192,7 @@ const LOCAL_DEBOUNCE_MS = 300
 const SERVER_SYNC_MS = 5000
 
 export function StudioEditor(props: StudioEditorProps) {
-  const { id, role, initialDoc, initialMeta, readOnly, categories, onSave, onSubmit, classicHref, initialVersion, initialHash } =
+  const { id, role, initialDoc, initialMeta, readOnly, categories, onSave, onSubmit, initialVersion, initialHash } =
     props
 
   const [meta, setMeta] = useState(initialMeta)
@@ -230,9 +238,18 @@ export function StudioEditor(props: StudioEditorProps) {
     setImageDialogOpen(true)
   }, [])
   const [imageDialogOpen, setImageDialogOpen] = useState(false)
+  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [saveDefaults, setSaveDefaults] = useState(false)
+  // The library row id of the image being inserted, when it came from the library.
+  const [libraryAssetId, setLibraryAssetId] = useState<number | null>(null)
   const [slashAnchor, setSlashAnchor] = useState<{ top: number; left: number } | null>(null)
+  const [mentionRange, setMentionRange] = useState<MentionRange | null>(null)
+  // Names on the site, for the auto-suggest rule. One request per session.
+  const [entityTerms, setEntityTerms] = useState<{ id: number; type: string; name: string; terms: string[]; status: string }[]>([])
   const [embedDialogOpen, setEmbedDialogOpen] = useState(false)
   const [conflict, setConflict] = useState<StudioConflictCopy | null>(null)
+  // Admin only: the reason an editor is publishing past a blocking finding.
+  const [overrideReason, setOverrideReason] = useState("")
   const [offline, setOffline] = useState(false)
   const dirty = useRef(false)
   const timer = useRef<number | null>(null)
@@ -250,8 +267,26 @@ export function StudioEditor(props: StudioEditorProps) {
   const key = snapshotKey(role, id, props.storageOwner ?? null)
   const { blocked, takeover } = useTabLock(key, !readOnly)
 
+  /**
+   * The shared schema plus React node views for the three layout blocks.
+   *
+   * The node views live here, not in lib/studio/schema.ts, so the server can
+   * import the schema without pulling React into validation.
+   */
+  const editorExtensions = useMemo(
+    () =>
+      studioExtensions.map((extension) => {
+        const name = (extension as TiptapNode).name
+        if (name === "infobox") return (extension as TiptapNode).extend({ addNodeView: () => ReactNodeViewRenderer(InfoboxView) })
+        if (name === "timeline") return (extension as TiptapNode).extend({ addNodeView: () => ReactNodeViewRenderer(TimelineView) })
+        if (name === "comparison") return (extension as TiptapNode).extend({ addNodeView: () => ReactNodeViewRenderer(ComparisonView) })
+        return extension
+      }),
+    [],
+  )
+
   const editor = useEditor({
-    extensions: studioExtensions,
+    extensions: editorExtensions,
     content: ((normalizeStoredDoc(initialDoc) as StudioDoc) ?? emptyDoc()) as never,
     editable: !readOnly && !blocked,
     immediatelyRender: false,
@@ -301,6 +336,12 @@ export function StudioEditor(props: StudioEditorProps) {
         instance.chain().deleteRange({ from: $from.pos - 1, to: $from.pos }).run()
         setSlashAnchor({ top: coords.bottom, left: coords.left })
       }
+
+      // "@" or "[[" opens the entity picker. The trigger characters stay in the
+      // document until a mention is chosen; if the writer escapes, the text is
+      // exactly what they typed.
+      const detected = detectMentionTrigger(instance)
+      setMentionRange(detected)
     },
   })
   /**
@@ -336,8 +377,9 @@ export function StudioEditor(props: StudioEditorProps) {
       readTime: meta.readTime ?? null,
       featured: meta.featured,
       trending: meta.trending,
+      ...(role === "admin" && overrideReason.trim() ? { checkOverride: overrideReason.trim() } : {}),
     }),
-    [meta],
+    [meta, overrideReason, role],
   )
 
   const save = useCallback(
@@ -440,6 +482,26 @@ export function StudioEditor(props: StudioEditorProps) {
     editor?.setEditable(!readOnly && !blocked)
   }, [blocked, editor, readOnly])
 
+  // One fetch per editor session: the names on the site, for "you could link this".
+  useEffect(() => {
+    let cancelled = false
+    fetch("/api/entities/terms", { cache: "force-cache" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body: { entities?: { id: number; type: string; name: string; terms: string[]; status: string }[] } | null) => {
+        if (!cancelled && body?.entities) setEntityTerms(body.entities)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const statusById = useMemo(() => {
+    const map: Record<number, string> = {}
+    for (const entity of entityTerms) map[entity.id] = entity.status
+    return map
+  }, [entityTerms])
+
   // Checks run on every pause in typing, not on every keystroke.
   useEffect(() => {
     const checkMeta: CheckMeta = {
@@ -452,10 +514,12 @@ export function StudioEditor(props: StudioEditorProps) {
       coverCredit: meta.coverCredit,
       sources: meta.sources,
       role,
+      knownEntities: entityTerms,
+      entityStatusById: statusById,
     }
     const handle = window.setTimeout(() => setReport(runChecks(doc as never, checkMeta)), 400)
     return () => window.clearTimeout(handle)
-  }, [doc, meta, role])
+  }, [doc, meta, role, entityTerms, statusById])
 
   // Offer a crashed session's words back instead of applying them silently.
   useEffect(() => {
@@ -587,6 +651,51 @@ export function StudioEditor(props: StudioEditorProps) {
     [doc],
   )
 
+  /** Names in the text that match an entity but are not linked yet. */
+  const suggestedMentions = useMemo(
+    () => mentionSuggestions(doc as never, { knownEntities: entityTerms }),
+    [doc, entityTerms],
+  )
+
+  /**
+   * "Link first occurrence of each", from the auto-suggest rule.
+   *
+   * Finds the plain-text occurrence in the live document, replaces exactly that
+   * range with a mention, and does one transaction per entity, so undo walks
+   * back one link at a time. It never runs on its own: a person presses it.
+   */
+  const linkSuggestedMentions = useCallback(() => {
+    if (!editor) return
+    for (const suggestion of suggestedMentions.slice(0, 8)) {
+      const entity = entityTerms.find((term) => term.id === suggestion.entityId)
+      if (!entity) continue
+      const terms = [...new Set(entity.terms)]
+        .filter((term) => term.trim().length >= 3)
+        .sort((a, b) => b.length - a.length)
+      let linked = false
+      editor.state.doc.descendants((node, position) => {
+        if (linked || !node.isText || !node.text) return !linked
+        if ((node.marks ?? []).some((mark) => mark.type.name === "link")) return true
+        for (const term of terms) {
+          const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+          const match = new RegExp(`(^|[^\\p{L}\\p{N}])(${escaped})(?=$|[^\\p{L}\\p{N}])`, "u").exec(node.text)
+          if (!match) continue
+          const from = position + match.index + match[1].length
+          editor
+            .chain()
+            .insertContentAt(
+              { from, to: from + match[2].length },
+              { type: "entityMention", attrs: { entityId: entity.id, label: match[2] } },
+            )
+            .run()
+          linked = true
+          return false
+        }
+        return true
+      })
+    }
+  }, [editor, entityTerms, suggestedMentions])
+
   /**
    * Executes a registry action. Every branch is a single ProseMirror
    * transaction, so one undo puts the document back exactly as it was.
@@ -656,6 +765,38 @@ export function StudioEditor(props: StudioEditorProps) {
           }
           break
         }
+        case "infobox":
+          chain
+            .insertContent({
+              type: "infobox",
+              attrs: { title: "", entityId: 0, rows: [{ label: "", value: "" }] },
+            })
+            .run()
+          break
+        case "timeline":
+          chain
+            .insertContent({
+              type: "timeline",
+              attrs: { title: "", items: [{ date: "", label: "", detail: "" }] },
+            })
+            .run()
+          break
+        case "comparison":
+          chain
+            .insertContent({
+              type: "comparison",
+              attrs: { title: "", columns: ["", ""], rows: [{ label: "", values: ["", ""] }] },
+            })
+            .run()
+          break
+        case "entityMention": {
+          // Open the picker at the caret with an empty query: the writer picks
+          // the entity, and the mention is inserted with the caret after it.
+          const position = editor.state.selection.from
+          const coords = editor.view.coordsAtPos(position)
+          setMentionRange({ from: position, to: position, query: "", top: coords.bottom, left: coords.left })
+          break
+        }
         default:
           break
       }
@@ -692,9 +833,6 @@ export function StudioEditor(props: StudioEditorProps) {
               {chrome.focusMode ? "Focus on" : "Focus"}
             </button>
           ) : null}
-          <a href={classicHref} className="studio-tap rounded border border-border px-2 py-1 text-xs">
-            Classic editor
-          </a>
           {onSubmit ? (
             <button
               type="button"
@@ -708,6 +846,14 @@ export function StudioEditor(props: StudioEditorProps) {
         </div>
 
         {slashAnchor ? <SlashMenu anchor={slashAnchor} onPick={runBlock} onClose={() => setSlashAnchor(null)} /> : null}
+        {mentionRange ? (
+          <EntityMentionPicker
+            editor={editor}
+            range={mentionRange}
+            role={role}
+            onClose={() => setMentionRange(null)}
+          />
+        ) : null}
 
         <div className="flex gap-1 overflow-x-auto px-2 pb-1" role="tablist" aria-label="Editor panes">
           {(
@@ -867,6 +1013,7 @@ export function StudioEditor(props: StudioEditorProps) {
             <Toolbar
               editor={editor}
               onInsertImage={() => setImageDialogOpen(true)}
+              onOpenLibrary={() => setLibraryOpen(true)}
               onInsertBlock={() => {
                 if (!editor) return
                 const coords = editor.view.coordsAtPos(editor.state.selection.$from.pos)
@@ -884,9 +1031,13 @@ export function StudioEditor(props: StudioEditorProps) {
           {pane === "checks" ? (
             <ChecksPanel
               report={report}
+              mentionCount={suggestedMentions.length}
+              onLinkMentions={linkSuggestedMentions}
               role={role}
               onLocate={(locate) => locateNode(editor, locate)}
               links={externalLinks}
+              overrideReason={overrideReason}
+              onOverrideReason={setOverrideReason}
             />
           ) : null}
 
@@ -955,6 +1106,28 @@ export function StudioEditor(props: StudioEditorProps) {
         </aside>
       </div>
 
+      <LibraryPicker
+        open={libraryOpen}
+        onClose={() => setLibraryOpen(false)}
+        onPick={(asset) => {
+          setLibraryOpen(false)
+          setInlineImage({
+            src: asset.url,
+            alt: asset.alt ?? "",
+            credit: asset.credit ?? "",
+            caption: "",
+            width: asset.width ?? undefined,
+            height: asset.height ?? undefined,
+            assetId: asset.publicId,
+            focalX: 50,
+            focalY: 50,
+          })
+          setSaveDefaults(false)
+          setLibraryAssetId(asset.id)
+          setImageDialogOpen(true)
+        }}
+      />
+
       <EmbedDialog
         open={embedDialogOpen}
         onClose={() => setEmbedDialogOpen(false)}
@@ -1004,8 +1177,17 @@ export function StudioEditor(props: StudioEditorProps) {
                     focalY: inlineImage.focalY ?? 50,
                   } as never)
                   .run()
+                if (saveDefaults && libraryAssetId) {
+                  void setMediaAssetDefaultsAction({
+                    id: libraryAssetId,
+                    alt: inlineImage.alt,
+                    credit: inlineImage.credit,
+                  })
+                }
                 setImageDialogOpen(false)
                 setInlineImage(null)
+                setSaveDefaults(false)
+                setLibraryAssetId(null)
               }}
               className="studio-tap rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-50"
             >
@@ -1021,6 +1203,20 @@ export function StudioEditor(props: StudioEditorProps) {
           onChange={setInlineImage}
           compact
         />
+        {libraryAssetId ? (
+          <label className="mt-2 flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={saveDefaults}
+              onChange={(event) => setSaveDefaults(event.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5"
+            />
+            <span>
+              Save this alt text and credit as the default for this image. It is only a starting point for future
+              uses; articles already published keep the words they were published with.
+            </span>
+          </label>
+        ) : null}
         {inlineImage && (inlineImage.alt.trim().length < 10 || !inlineImage.credit.trim()) ? (
           <p className="mt-2 text-xs text-destructive">
             Alt text (10 characters or more) and a credit are required before an image can be inserted.
@@ -1047,6 +1243,95 @@ function locateNode(editor: Editor | null, locate: number | undefined) {
     }
     index += 1
   })
+}
+
+/**
+ * The sources list.
+ *
+ * The schema has carried `sources` since Stage 1 and the "news-source" check
+ * blocks a News article without an https source, but the studio had no field to
+ * type one into: a contributor writing News was blocked with no way forward.
+ * This is that field, for both roles.
+ */
+function SourcesEditor({
+  sources,
+  onChange,
+  readOnly,
+}: {
+  sources: { url: string; label: string }[]
+  onChange: (next: { url: string; label: string }[]) => void
+  readOnly?: boolean
+}) {
+  const update = (index: number, patch: Partial<{ url: string; label: string }>) => {
+    onChange(sources.map((source, i) => (i === index ? { ...source, ...patch } : source)))
+  }
+  return (
+    <fieldset className="rounded-md border border-border bg-card/40 px-2 py-2">
+      <legend className="px-1 text-xs font-medium">Sources</legend>
+      <p className="text-[11px] text-muted-foreground">
+        Where the facts came from. A News article needs at least one https link here.
+      </p>
+      <ul className="mt-2 space-y-2">
+        {sources.map((source, index) => {
+          const bad = source.url.trim().length > 0 && !/^https:\/\//i.test(source.url.trim())
+          return (
+            <li key={index} className="grid gap-1 sm:grid-cols-[1fr_1.4fr_auto]">
+              <label className="block">
+                <span className="sr-only">Source {index + 1} label</span>
+                <input
+                  value={source.label}
+                  onChange={(event) => update(index, { label: event.target.value })}
+                  readOnly={readOnly}
+                  placeholder="Label, e.g. Anime News Network"
+                  className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+                />
+              </label>
+              <label className="block">
+                <span className="sr-only">Source {index + 1} URL</span>
+                <input
+                  value={source.url}
+                  onChange={(event) => update(index, { url: event.target.value })}
+                  readOnly={readOnly}
+                  inputMode="url"
+                  placeholder="https://…"
+                  aria-invalid={bad}
+                  className={`w-full rounded-md border bg-background px-2 py-1.5 text-xs ${
+                    bad ? "border-destructive" : "border-border"
+                  }`}
+                />
+              </label>
+              {readOnly ? null : (
+                <button
+                  type="button"
+                  onClick={() => onChange(sources.filter((_, i) => i !== index))}
+                  className="studio-tap rounded-md border border-border px-2 py-1.5 text-xs"
+                  aria-label={`Remove source ${index + 1}`}
+                >
+                  Remove
+                </button>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {badSourceCount(sources) > 0 ? (
+        <p className="mt-1 text-[11px] text-destructive">Sources must start with https://</p>
+      ) : null}
+      {readOnly || sources.length >= 12 ? null : (
+        <button
+          type="button"
+          onClick={() => onChange([...sources, { url: "", label: "" }])}
+          className="studio-tap mt-2 rounded-md border border-border px-2 py-1 text-xs"
+        >
+          Add a source
+        </button>
+      )}
+    </fieldset>
+  )
+}
+
+function badSourceCount(sources: { url: string }[]): number {
+  return sources.filter((source) => source.url.trim().length > 0 && !/^https:\/\//i.test(source.url.trim())).length
 }
 
 function MetaFields({
@@ -1187,6 +1472,11 @@ function MetaFields({
           })
         }
       />
+      <SourcesEditor
+        sources={meta.sources}
+        onChange={(sources) => setMeta({ ...meta, sources })}
+        readOnly={readOnly}
+      />
       {extras}
     </div>
   )
@@ -1196,10 +1486,12 @@ function Toolbar({
   editor,
   onInsertImage,
   onInsertBlock,
+  onOpenLibrary,
 }: {
   editor: Editor | null
   onInsertImage: () => void
   onInsertBlock: () => void
+  onOpenLibrary: () => void
 }) {
   if (!editor) return null
 
@@ -1243,6 +1535,7 @@ function Toolbar({
       }, editor.isActive("link"))}
       {button("Divider", Minus, () => editor.chain().focus().setHorizontalRule().run())}
       {button("Image", ImageIcon, onInsertImage)}
+      {button("Insert from library", FolderOpen, onOpenLibrary)}
       {button("Table", TableIcon, () => editor.chain().focus().insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run())}
       {button("Insert block", Slash, onInsertBlock)}
       {button("Callout", Info, () => editor.chain().focus().insertContent({ type: "callout", attrs: { kind: "info" }, content: [{ type: "paragraph" }] }).run())}
@@ -1263,11 +1556,19 @@ function ChecksPanel({
   role,
   onLocate,
   links,
+  mentionCount,
+  onLinkMentions,
+  overrideReason,
+  onOverrideReason,
 }: {
   report: CheckReport | null
   role: "contributor" | "admin"
   onLocate: (locate?: number) => void
   links: string[]
+  mentionCount: number
+  onLinkMentions: () => void
+  overrideReason?: string
+  onOverrideReason?: (value: string) => void
 }) {
   const [linkResults, setLinkResults] = useState<LinkResult[] | null>(null)
   const [linkState, setLinkState] = useState<"idle" | "running" | "error">("idle")
@@ -1292,7 +1593,10 @@ function ChecksPanel({
   if (!report) return <p className="text-sm text-muted-foreground">Running the checks…</p>
 
   const groups: { severity: "block" | "warn" | "info"; title: string }[] = [
-    { severity: "block", title: role === "admin" ? "Must fix before publishing" : "Must fix before submitting" },
+    {
+      severity: "block",
+      title: role === "admin" ? "Blocking — fix, or override below with a reason" : "Must fix before submitting",
+    },
     { severity: "warn", title: "Worth a look" },
     { severity: "info", title: "Nudges" },
   ]
@@ -1306,6 +1610,20 @@ function ChecksPanel({
             : "Nothing is blocking. You can submit for review."
           : `${report.blocking.length} thing(s) must be fixed before you can ${role === "admin" ? "publish" : "submit"}.`}
       </p>
+      {mentionCount > 0 ? (
+        <div className="rounded-md border border-border bg-muted/40 p-2.5">
+          <p className="text-sm">
+            {mentionCount === 1 ? "One name in the text" : `${mentionCount} names in the text`} could link to a topic page.
+          </p>
+          <button
+            type="button"
+            onClick={onLinkMentions}
+            className="mt-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm font-medium hover:bg-muted"
+          >
+            Link first occurrence of each
+          </button>
+        </div>
+      ) : null}
       {groups.map((group) => {
         const findings = report.findings.filter((finding) => finding.severity === group.severity)
         if (findings.length === 0) return null
@@ -1334,6 +1652,29 @@ function ChecksPanel({
           </section>
         )
       })}
+
+      {role === "admin" && report.blocking.length > 0 && onOverrideReason ? (
+        <section className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+          <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+            Publish anyway
+          </h3>
+          <p className="text-xs text-amber-800 dark:text-amber-200">
+            An editor may publish past {report.blocking.length} blocking finding
+            {report.blocking.length === 1 ? "" : "s"}, but the reason is saved with the article and shown to the
+            rest of the team. Contributors cannot do this.
+          </p>
+          <label className="mt-2 block">
+            <span className="text-xs font-medium">Why it is safe to publish</span>
+            <textarea
+              value={overrideReason ?? ""}
+              onChange={(event) => onOverrideReason(event.target.value)}
+              rows={2}
+              placeholder="At least 10 characters, e.g. the 290-word limit does not apply to a photo essay."
+              className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+            />
+          </label>
+        </section>
+      ) : null}
 
       <section>
         <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Links</h3>
@@ -1552,4 +1893,37 @@ function EmbedDialog({
       </div>
     </Modal>
   )
+}
+
+
+/**
+ * Looks just behind the caret for `@word` or `[[word`.
+ *
+ * Returns null unless the caret is inside one, so the picker closes as soon as
+ * the writer types a space. The range covers only the trigger and the query, so
+ * replacing it leaves the rest of the sentence intact.
+ */
+function detectMentionTrigger(editor: Editor): MentionRange | null {
+  const { state } = editor
+  if (!state.selection.empty) return null
+  const caret = state.selection.from
+  const start = Math.max(0, caret - 40)
+  let before = ""
+  try {
+    before = state.doc.textBetween(start, caret, "\n", " ")
+  } catch {
+    return null
+  }
+  const match = /(?:^|[\s(\u00a0])(?:@([\p{L}\p{N}_'.-]{0,30})|\[\[([^[\]\n]{0,40}))$/u.exec(before)
+  if (!match) return null
+  const isAt = match[1] !== undefined
+  const query = (isAt ? match[1] : match[2]) ?? ""
+  const triggerLength = isAt ? 1 : 2
+  const from = caret - query.length - triggerLength
+  try {
+    const coords = editor.view.coordsAtPos(caret)
+    return { from, to: caret, query, top: coords.bottom, left: coords.left }
+  } catch {
+    return null
+  }
 }

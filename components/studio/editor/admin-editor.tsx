@@ -48,7 +48,6 @@ export function AdminEditor(props: {
       onSubmit={(payload) => publishAdminStudioDocAction(props.id, payload)}
       onListRevisions={(docJson) => listStudioRevisionsAction(props.id, docJson)}
       onRestoreRevision={(revisionId) => restoreAdminStudioRevisionAction(props.id, revisionId)}
-      classicHref={`/admin/posts/${props.id}/edit?classic=1`}
       submitLabel="Publish"
     />
   )
@@ -102,7 +101,6 @@ export function AdminNewPost(props: {
         }
         return result
       }}
-      classicHref="/admin/posts/new?classic=1"
       submitLabel="Create post"
     />
   )

@@ -317,3 +317,28 @@
   outline: 2px solid #fff;
   outline-offset: 2px;
 }
+
+/*
+ * Spoilers, including one inside another.
+ *
+ * A nested spoiler used to look identical to its parent, so a reader who opened
+ * the outer one could not tell which summary belonged to what. The inner one is
+ * indented with a dashed edge and a quieter summary. Native <details>, so this
+ * costs no reader JavaScript and the state survives without a script.
+ */
+details[data-spoiler] > summary {
+  list-style-position: inside;
+}
+details[data-spoiler] > summary::-webkit-details-marker {
+  color: var(--muted-foreground);
+}
+details[data-spoiler] details[data-spoiler] {
+  margin-left: 0.75rem;
+  border-style: dashed;
+  border-color: var(--border);
+  background: color-mix(in oklab, var(--card) 60%, transparent);
+}
+details[data-spoiler] details[data-spoiler] > summary {
+  font-weight: 500;
+  font-size: 0.8125rem;
+}

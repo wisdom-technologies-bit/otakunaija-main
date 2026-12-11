@@ -16,6 +16,9 @@ import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { slugifyTitle } from "@/lib/news/slug"
 import { SocialPreview } from "@/components/studio/editor/social-preview"
 import { diffLines, diffSummary } from "@/lib/contributors/diff"
+import { collectExternalLinks } from "@/lib/studio/link-extract"
+import { cachedLinksFor, verdictFor } from "@/lib/studio/link-checks-store"
+import { runLinkCheckAction } from "@/app/actions/studio-admin"
 import { formatDate } from "@/lib/posts"
 import { cn } from "@/lib/utils"
 
@@ -47,6 +50,10 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
   const doc = submission.content_json
     ? normalizeStoredDoc(submission.content_json)
     : markdownToDoc(submission.content_md ?? "")
+  const bodyLinks = collectExternalLinks(doc as never).map((link) => link.href)
+  const cachedLinks = submission.post_id ? await cachedLinksFor(submission.post_id, bodyLinks) : []
+  const linkVerdict = verdictFor(bodyLinks, cachedLinks)
+
   const report = runChecks(doc as never, {
     title: submission.title ?? "",
     excerpt: submission.excerpt ?? "",
@@ -142,6 +149,62 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
                   </li>
                 ))}
               </ul>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-border bg-card p-5">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
+              Links
+            </h2>
+            <p className="mt-2 text-sm">
+              {linkVerdict.state === "none" ? (
+                <span className="text-muted-foreground">This article has no outside links.</span>
+              ) : linkVerdict.state === "never" ? (
+                <span className="text-muted-foreground">
+                  Never checked ({linkVerdict.total} link{linkVerdict.total === 1 ? "" : "s"}).
+                </span>
+              ) : linkVerdict.state === "broken" ? (
+                <span className="font-medium text-destructive">
+                  {linkVerdict.broken.length} broken of {linkVerdict.total}.
+                </span>
+              ) : linkVerdict.state === "unverified" ? (
+                <span className="text-amber-600 dark:text-amber-400">
+                  {linkVerdict.checked} of {linkVerdict.total} checked; the rest have never been checked.
+                </span>
+              ) : (
+                <span className="text-emerald-600 dark:text-emerald-400">All {linkVerdict.total} links answered.</span>
+              )}
+              {linkVerdict.lastCheckedAt ? (
+                <span className="text-muted-foreground"> Last checked {formatDate(linkVerdict.lastCheckedAt)}.</span>
+              ) : null}
+            </p>
+            {linkVerdict.broken.length > 0 ? (
+              <ul className="mt-2 space-y-1 text-xs">
+                {linkVerdict.broken.map((row) => (
+                  <li key={row.url} className="break-all">
+                    <span className="font-medium text-destructive">{row.status || "no answer"}</span>{" "}
+                    <span className="text-muted-foreground">{row.url}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {submission.post_id && bodyLinks.length > 0 ? (
+              <form action={runLinkCheckAction} className="mt-3">
+                <input type="hidden" name="postId" value={submission.post_id} />
+                <button
+                  type="submit"
+                  className="studio-tap rounded-md border border-border px-2.5 py-1.5 text-sm"
+                >
+                  Check now
+                </button>
+                <span className="ml-2 text-[11px] text-muted-foreground">
+                  At most one sweep a minute. The nightly cron does this on its own.
+                </span>
+              </form>
+            ) : (
+              <p className="mt-2 text-xs text-muted-foreground">
+                Link results are kept per published article, so this appears once the piece is live.
+              </p>
             )}
           </section>
 

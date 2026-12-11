@@ -27,6 +27,10 @@ export type BlockAction =
   | { type: "image" }
   | { type: "embed" }
   | { type: "citation" }
+  | { type: "entityMention" }
+  | { type: "infobox" }
+  | { type: "timeline" }
+  | { type: "comparison" }
   | { type: "paragraph" }
 
 export type BlockDefinition = {
@@ -226,46 +230,46 @@ export const BLOCKS: BlockDefinition[] = [
   {
     id: "infobox",
     label: "Infobox",
-    description: "Key facts in a box (coming soon)",
+    description: "Key facts in a box",
     keywords: ["infobox", "facts", "stats", "card"],
     group: "advanced",
     icon: "info",
     stage: 3,
-    available: false,
-    action: { type: "paragraph" },
+    available: true,
+    action: { type: "infobox" },
   },
   {
     id: "timeline",
     label: "Timeline",
-    description: "A sequence of events (coming soon)",
+    description: "A sequence of events",
     keywords: ["timeline", "history", "events", "chronology"],
     group: "advanced",
     icon: "clock",
     stage: 3,
-    available: false,
-    action: { type: "paragraph" },
+    available: true,
+    action: { type: "timeline" },
   },
   {
     id: "comparison",
     label: "Comparison",
-    description: "Two things side by side (coming soon)",
+    description: "Compare titles side by side",
     keywords: ["compare", "versus", "vs", "table"],
     group: "advanced",
     icon: "columns",
     stage: 3,
-    available: false,
-    action: { type: "paragraph" },
+    available: true,
+    action: { type: "comparison" },
   },
   {
     id: "entity-mention",
-    label: "Entity mention",
-    description: "Link an anime, studio or person (coming soon)",
-    keywords: ["entity", "mention", "anime", "studio", "person", "link"],
+    label: "Mention an entity",
+    description: "Link an anime, studio or person",
+    keywords: ["entity", "mention", "anime", "studio", "person", "link", "at"],
     group: "advanced",
     icon: "at",
     stage: 3,
-    available: false,
-    action: { type: "paragraph" },
+    available: true,
+    action: { type: "entityMention" },
   },
 ]
 

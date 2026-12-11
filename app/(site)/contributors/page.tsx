@@ -95,6 +95,12 @@ export default function ContributorsLandingPage() {
             >
               Read the guidelines
             </Link>
+            <Link
+              href="/contributors/handbook"
+              className="inline-flex items-center gap-2 rounded-lg border border-border px-5 py-3 text-sm font-semibold text-foreground/80 hover:bg-card"
+            >
+              Writers&rsquo; handbook
+            </Link>
           </div>
           <p className="mt-4 max-w-2xl text-xs leading-relaxed text-muted-foreground">
             Earnings depend on the site&apos;s real ad revenue and are not guaranteed. You are not employed by

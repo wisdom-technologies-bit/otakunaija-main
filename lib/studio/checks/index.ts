@@ -19,6 +19,7 @@
  */
 
 import { ALLOWED_IMAGE_HOSTS } from "../schema"
+import { mentionFindings, type EntityTerm } from "./mentions"
 import { isAllowedImageSrc } from "../validate"
 
 export type Severity = "block" | "warn" | "info"
@@ -41,6 +42,10 @@ export type CheckMeta = {
   coverCredit?: string
   sources: { url: string; label: string }[]
   role: "contributor" | "admin"
+  /** Active entities, so plain-text names can be offered as links (3.3). */
+  knownEntities?: EntityTerm[]
+  /** Status of the entities this document mentions. */
+  entityStatusById?: Record<number, string>
 }
 
 type JsonNode = {
@@ -404,6 +409,14 @@ export type CheckReport = {
  */
 export function runChecks(doc: JsonNode, meta: CheckMeta): CheckReport {
   const findings = CHECKS.flatMap((check) => check(doc, meta))
+  // Mention advice is separate: it needs context the pure rules do not, and it
+  // is silent when the caller has none (a server save without the entity list).
+  findings.push(
+    ...mentionFindings(doc, {
+      knownEntities: meta.knownEntities,
+      entityStatusById: meta.entityStatusById,
+    }),
+  )
   const blocking = findings.filter((finding) => finding.severity === "block")
   const warnings = findings.filter((finding) => finding.severity === "warn")
   return {

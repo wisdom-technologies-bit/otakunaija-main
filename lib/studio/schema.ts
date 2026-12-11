@@ -95,6 +95,111 @@ const Embed = Node.create({
   },
 })
 
+/**
+ * An entity mention: `@Name` in the text, stored as an ID.
+ *
+ * The document never stores a slug or a URL, so renaming an entity updates
+ * every article that mentions it. The label is a snapshot of what the writer
+ * saw, used for the plain-text fallbacks (RSS, newsletter, search) and for the
+ * reader if the entity is temporarily unavailable.
+ */
+const EntityMention = Node.create({
+  name: "entityMention",
+  inline: true,
+  group: "inline",
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      entityId: { default: 0 },
+      label: { default: "" },
+    }
+  },
+  parseHTML() {
+    return [{ tag: "span[data-entity-mention]" }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "span",
+      {
+        "data-entity-mention": String(HTMLAttributes.entityId ?? ""),
+        "data-label": String(HTMLAttributes.label ?? ""),
+      },
+      String(HTMLAttributes.label ?? ""),
+    ]
+  },
+  renderText({ node }) {
+    return String(node.attrs.label ?? "")
+  },
+})
+
+/**
+ * The three Stage 3 layout blocks.
+ *
+ * Each is an atom holding structured data in `attrs`, never free HTML: the
+ * server validates the shape (lib/studio/validate.ts), markdown gets a readable
+ * fallback, and the reader renders them from data alone. Facts that belong to
+ * an entity page live in the entity's own `facts` column, not here.
+ */
+const Infobox = Node.create({
+  name: "infobox",
+  group: "block",
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      title: { default: "" },
+      entityId: { default: 0 },
+      rows: { default: [] },
+    }
+  },
+  parseHTML() {
+    return [{ tag: "div[data-infobox]" }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["div", { "data-infobox": String(HTMLAttributes.title ?? "") }]
+  },
+})
+
+const Timeline = Node.create({
+  name: "timeline",
+  group: "block",
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      title: { default: "" },
+      items: { default: [] },
+    }
+  },
+  parseHTML() {
+    return [{ tag: "div[data-timeline]" }]
+  },
+  renderHTML() {
+    return ["div", { "data-timeline": "" }]
+  },
+})
+
+const Comparison = Node.create({
+  name: "comparison",
+  group: "block",
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      title: { default: "" },
+      columns: { default: [] },
+      rows: { default: [] },
+    }
+  },
+  parseHTML() {
+    return [{ tag: "div[data-comparison]" }]
+  },
+  renderHTML() {
+    return ["div", { "data-comparison": "" }]
+  },
+})
+
 /** Inline marker `[^1]` pointing at the citations list. */
 const Citation = Node.create({
   name: "citation",
@@ -173,6 +278,10 @@ export const studioExtensions: Extensions = [
   Embed,
   Citation,
   CitationsList,
+  EntityMention,
+  Infobox,
+  Timeline,
+  Comparison,
 ]
 
 /** The ProseMirror schema. Identical on the client and on the server. */

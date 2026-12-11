@@ -162,6 +162,63 @@ const nodes: Record<string, Ser> = {
     state.write(`[^${Number(node.attrs.index ?? 1)}]`)
   },
 
+  infobox(state, node) {
+    const title = String(node.attrs.title ?? "")
+    if (title) {
+      state.write(`**${title}**`)
+      state.closeBlock(node)
+    }
+    for (const row of (node.attrs.rows ?? []) as { label?: string; value?: string }[]) {
+      state.write(`- **${String(row.label ?? "")}:** ${String(row.value ?? "")}`)
+      state.closeBlock(node)
+    }
+  },
+
+  timeline(state, node) {
+    const title = String(node.attrs.title ?? "")
+    if (title) {
+      state.write(`**${title}**`)
+      state.closeBlock(node)
+    }
+    for (const item of (node.attrs.items ?? []) as { date?: string; label?: string; detail?: string }[]) {
+      const detail = item.detail ? ` — ${String(item.detail)}` : ""
+      state.write(`- **${String(item.date ?? "")}:** ${String(item.label ?? "")}${detail}`)
+      state.closeBlock(node)
+    }
+  },
+
+  comparison(state, node) {
+    const columns = (node.attrs.columns ?? []) as string[]
+    const rows = (node.attrs.rows ?? []) as { label?: string; values?: string[] }[]
+    const title = String(node.attrs.title ?? "")
+    if (title) {
+      state.write(`**${title}**`)
+      state.closeBlock(node)
+    }
+    if (columns.length === 0) return
+    state.write(`| ${["", ...columns].join(" | ")} |`)
+    state.ensureNewLine()
+    state.write(`| ${Array.from({ length: columns.length + 1 }, () => "---").join(" | ")} |`)
+    state.ensureNewLine()
+    for (const row of rows) {
+      const values = (row.values ?? []).map((value) => String(value))
+      state.write(`| ${[String(row.label ?? ""), ...values].join(" | ")} |`)
+      state.ensureNewLine()
+    }
+    state.closeBlock(node)
+  },
+
+  /**
+   * A mention serialises as its plain label, with no link.
+   *
+   * Markdown is the fallback for RSS, the newsletter and search, none of which
+   * resolve entity IDs, and a slug baked into markdown would go stale the first
+   * time an entity is renamed. The label is the whole point of storing one.
+   */
+  entityMention(state, node) {
+    state.write(String(node.attrs.label ?? ""))
+  },
+
   citationsList(state, node) {
     const items = Array.isArray(node.attrs.items) ? (node.attrs.items as { label: string; url: string }[]) : []
     items.forEach((item, index) => {

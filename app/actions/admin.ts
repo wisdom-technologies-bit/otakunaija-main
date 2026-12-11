@@ -16,6 +16,7 @@ import {
   type UpdatePostInput,
 } from "@/lib/admin-queries"
 import { uploadImageBuffer } from "@/lib/cloudinary"
+import { safeFetch } from "@/lib/net/safe-fetch"
 import { enqueuePushEvent } from "@/lib/push"
 import {
   createCreator,
@@ -119,12 +120,14 @@ export async function createPostAction(_prev: unknown, formData: FormData) {
 
   if (hasNewsId && input.cover_image && !input.cover_image.includes("res.cloudinary.com")) {
     try {
-      const imageResponse = await fetch(input.cover_image, {
-        signal: AbortSignal.timeout(15_000),
+      // The news feed's cover is a URL this server did not choose, so it goes
+      // through the same safe fetcher as every other remote request (Part 0).
+      const imageResponse = await safeFetch(input.cover_image, {
+        maxBytes: 8 * 1024 * 1024,
+        timeoutMs: 15_000,
       })
       if (!imageResponse.ok) throw new Error(`Image fetch returned ${imageResponse.status}`)
-      const buffer = Buffer.from(await imageResponse.arrayBuffer())
-      const uploaded = await uploadImageBuffer(buffer, "otakunaija/polls")
+      const uploaded = await uploadImageBuffer(imageResponse.body, "otakunaija/polls")
       input.cover_image = uploaded.url
     } catch (error) {
       console.error("[admin] Failed to migrate news cover image", error)

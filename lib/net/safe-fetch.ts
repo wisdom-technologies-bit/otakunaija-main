@@ -53,6 +53,15 @@ export class SafeFetchError extends Error {
   }
 }
 
+/**
+ * Whether the test-only loopback escape hatch is live. False in production,
+ * always. Exported so a test can assert it, and so the importer can log when a
+ * test run used it.
+ */
+export function privateFetchAllowed(): boolean {
+  return process.env.NODE_ENV !== "production"
+}
+
 export function isSafeFetchError(error: unknown): error is SafeFetchError {
   return error instanceof SafeFetchError
 }
@@ -95,6 +104,17 @@ export type SafeFetchOptions = {
   resolver?: DnsResolver
   transport?: SafeFetchTransport
   signal?: AbortSignal
+  /**
+   * TEST ONLY. Allows a request to a loopback address so the image importer can
+   * be driven end to end against a local fixture server.
+   *
+   * It is dead in production: `privateFetchAllowed()` returns false whenever
+   * NODE_ENV is "production", so a production build ignores this flag entirely
+   * and a test asserts that. There is no environment variable that can turn it
+   * on, because an environment variable is exactly the kind of switch that ends
+   * up set in the wrong place.
+   */
+  allowPrivateHosts?: boolean
 }
 
 export type SafeFetchResponse = {
@@ -244,6 +264,20 @@ export function isPrivateAddress(address: string): boolean {
 }
 
 /**
+ * True only for 127.0.0.0/8 and ::1. The test-only escape hatch is scoped to
+ * loopback so that even in a test run, a redirect to link-local metadata
+ * (169.254.169.254) or a private LAN address is still refused.
+ */
+export function isLoopbackAddress(address: string): boolean {
+  const host = address.trim().replace(/^\[|\]$/g, "")
+  const v4 = parseIpv4Literal(host)
+  if (v4) return v4[0] === 127
+  const v6 = parseIpv6Literal(host)
+  if (v6) return v6.slice(0, 15).every((byte) => byte === 0) && v6[15] === 1
+  return false
+}
+
+/**
  * True when a hostname must not be fetched: a private or reserved address in
  * any written form, localhost, a single-label name, or a name reserved for
  * local networks. A public address literal is allowed.
@@ -269,7 +303,7 @@ type CheckedUrl = { url: URL } | { error: SafeFetchCode }
  * Step 1 of the rules: the URL itself, before anything is resolved. Returns
  * the URL with its fragment dropped, or the reason it cannot be fetched.
  */
-export function checkFetchUrl(raw: string): CheckedUrl {
+export function checkFetchUrl(raw: string, options: { allowPrivate?: boolean } = {}): CheckedUrl {
   const trimmed = raw.trim()
   if (!trimmed) return { error: "invalid_url" }
   let url: URL
@@ -283,10 +317,16 @@ export function checkFetchUrl(raw: string): CheckedUrl {
 
   const hostname = url.hostname.replace(/^\[|\]$/g, "")
   if (!hostname) return { error: "invalid_url" }
-  if (isBlockedHostname(hostname)) return { error: "private_host" }
+  // The test hatch only ever opens loopback, never a private or link-local
+  // literal: 169.254.169.254 stays refused even in a test run.
+  if (isBlockedHostname(hostname) && !(options.allowPrivate && isLoopbackAddress(hostname))) {
+    return { error: "private_host" }
+  }
 
   const port = url.port === "" ? (url.protocol === "https:" ? 443 : 80) : Number(url.port)
-  if (port !== 80 && port !== 443) return { error: "bad_port" }
+  // A test fixture runs on an arbitrary port; the escape hatch is loopback-only
+  // and dead in production, so the public-port rule still holds everywhere real.
+  if (!options.allowPrivate && port !== 80 && port !== 443) return { error: "bad_port" }
 
   url.hash = ""
   return { url }
@@ -315,11 +355,26 @@ function normaliseHost(hostname: string): string {
  * Step 2: resolve once, refuse if any answer is private, and return the single
  * address the socket will be pinned to.
  */
-async function resolvePinned(hostname: string, resolver: DnsResolver): Promise<ResolvedAddress> {
+async function resolvePinned(
+  hostname: string,
+  resolver: DnsResolver,
+  allowPrivate: boolean,
+): Promise<ResolvedAddress> {
   const host = normaliseHost(hostname)
   const literalV4 = parseIpv4Literal(host)
-  if (literalV4) return { address: literalV4.join("."), family: 4 }
-  if (parseIpv6Literal(host)) return { address: host, family: 6 }
+  if (literalV4) {
+    const address = literalV4.join(".")
+    if (isPrivateAddress(address) && !(allowPrivate && isLoopbackAddress(address))) {
+      throw new SafeFetchError("private_host", `${host} is a private address`)
+    }
+    return { address, family: 4 }
+  }
+  if (parseIpv6Literal(host)) {
+    if (isPrivateAddress(host) && !(allowPrivate && isLoopbackAddress(host))) {
+      throw new SafeFetchError("private_host", `${host} is a private address`)
+    }
+    return { address: host, family: 6 }
+  }
 
   let answers: ResolvedAddress[]
   try {
@@ -329,7 +384,8 @@ async function resolvePinned(hostname: string, resolver: DnsResolver): Promise<R
   }
   if (!answers || answers.length === 0) throw new SafeFetchError("dns_failure", `${host} did not resolve`)
   for (const answer of answers) {
-    if (isPrivateAddress(answer.address)) {
+    const refused = isPrivateAddress(answer.address) && !(allowPrivate && isLoopbackAddress(answer.address))
+    if (refused) {
       throw new SafeFetchError("private_host", `${host} resolves to a private address`)
     }
   }
@@ -405,6 +461,11 @@ const defaultTransport: SafeFetchTransport = async ({ url, method, headers, addr
 
 function discardBody(body: AsyncIterable<Uint8Array> | null): void {
   if (!body) return
+  // undici's BodyReadable emits an `error` event when destroyed mid-flight
+  // (UND_ERR_ABORTED). Without a listener that becomes an unhandled error and
+  // takes the process down, which a redirect is enough to trigger.
+  const withEvents = body as { on?: (event: string, listener: () => void) => void }
+  if (typeof withEvents.on === "function") withEvents.on("error", () => {})
   const destroy = (body as { destroy?: () => void }).destroy
   if (typeof destroy === "function") {
     destroy.call(body)
@@ -482,6 +543,7 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
   const resolver = options.resolver ?? defaultResolver
   const transport = options.transport ?? defaultTransport
   const headers = options.headers ?? {}
+  const allowPrivate = options.allowPrivateHosts === true && privateFetchAllowed()
 
   const controller = new AbortController()
   let timedOut = false
@@ -496,13 +558,13 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
   }
 
   try {
-    const first = checkFetchUrl(rawUrl)
+    const first = checkFetchUrl(rawUrl, { allowPrivate })
     if ("error" in first) throw new SafeFetchError(first.error)
     let current = first.url
 
     for (let hop = 0; hop <= maxRedirects; hop += 1) {
       const pinned = await abortable(
-        resolvePinned(current.hostname, resolver),
+        resolvePinned(current.hostname, resolver, allowPrivate),
         controller.signal,
         () => transportFailure(timedOut),
       )
@@ -537,7 +599,7 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
           } catch {
             throw new SafeFetchError("invalid_url", "a redirect to an invalid URL")
           }
-          const checked = checkFetchUrl(next.toString())
+          const checked = checkFetchUrl(next.toString(), { allowPrivate })
           if ("error" in checked) throw new SafeFetchError(checked.error)
           current = checked.url
           continue

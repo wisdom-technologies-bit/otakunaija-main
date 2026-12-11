@@ -3,6 +3,8 @@ import Link from "next/link"
 import { redirect } from "next/navigation"
 import { ArrowRight, Clock, FileText, Inbox, PenLine } from "lucide-react"
 import { AttentionStrip } from "@/components/studio/attention-strip"
+import { BroadcastBanner } from "@/components/studio/broadcast-banner"
+import { liveBroadcasts } from "@/lib/contributors/broadcasts"
 import { ActivityFeed } from "@/components/studio/activity-feed"
 import { EarningsCard } from "@/components/studio/earnings-card"
 import { KpiCard, percentDelta } from "@/components/studio/kpi-card"
@@ -44,7 +46,7 @@ export default async function StudioOverviewPage() {
   const trust = (contributor.trust_level as TrustLevel) ?? 0
   const limits = SUBMISSION_LIMITS[trust]
 
-  const [overview, counts, attention] = await Promise.all([
+  const [overview, counts, attention, broadcasts] = await Promise.all([
     getOverview(contributor.id),
     getSubmissionCounts(contributor.id),
     getAttentionItems(
@@ -57,6 +59,7 @@ export default async function StudioOverviewPage() {
       },
       CONTRIBUTOR_TERMS_VERSION,
     ),
+    liveBroadcasts(2),
   ])
 
   const median = medianReviewSeconds(overview.reviewSeconds)
@@ -81,6 +84,7 @@ export default async function StudioOverviewPage() {
         </p>
       </header>
 
+      <BroadcastBanner broadcasts={broadcasts} />
       <AttentionStrip items={attention} />
 
       {!canSubmit ? (
