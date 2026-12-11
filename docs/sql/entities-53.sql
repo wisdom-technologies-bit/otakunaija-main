@@ -102,3 +102,27 @@ CREATE TABLE IF NOT EXISTS entity_anilist_cache (
 );
 
 CREATE INDEX IF NOT EXISTS entity_anilist_cache_created_idx ON entity_anilist_cache (created_at);
+
+-- ---------------------------------------------------------------------------
+-- Writer broadcasts (Part 6.2)
+--
+-- A note from an editor to every writer, shown at the top of the contributor
+-- dashboard. Deliberately separate from site_announcements: those are for
+-- readers on the public site, these are internal and never rendered publicly.
+-- Additive and idempotent.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS contributor_broadcasts (
+  id bigserial PRIMARY KEY,
+  title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 120),
+  body_md text NOT NULL DEFAULT '' CHECK (char_length(body_md) <= 4000),
+  level text NOT NULL DEFAULT 'info' CHECK (level IN ('info', 'notice', 'urgent')),
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz,
+  archived_at timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS contributor_broadcasts_live_idx
+  ON contributor_broadcasts (created_at DESC)
+  WHERE archived_at IS NULL;

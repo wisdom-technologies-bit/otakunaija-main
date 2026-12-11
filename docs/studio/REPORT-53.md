@@ -476,3 +476,66 @@ related articles".
   `/topics/anime/...`.
 - Reader HTML: "Mentioned in this article" and "More about the same subjects" both render,
   the second naming the other article that shares the subject.
+
+---
+
+## Part 6 — telling writers what the studio does
+
+### 6.1 Writers' handbook
+
+`app/(site)/contributors/handbook/page.tsx`, at `/contributors/handbook`. Static prose:
+no database, no session, no feature flag, so it is readable before someone signs up and
+cannot break when a table is missing.
+
+Twelve sections, in the order a writer meets them: starting an article, the block
+palette, infoboxes, timelines, comparisons, spoilers, mentions, images and alt text,
+links and the checker, the Checks panel and what actually blocks a submission,
+submitting for review, and what to do when something looks wrong.
+
+It uses **the palette's own labels**, not friendlier invented ones, so "Infobox" in the
+handbook is "Infobox" in the `/` menu. `tests/contributors/handbook.test.ts` reads
+`lib/studio/blocks.ts` and fails if any available block is missing from the page, so the
+two cannot drift.
+
+Linked from the public contributors page (next to "Read the guidelines") and from the
+studio help page.
+
+### 6.2 Editor broadcasts
+
+`contributor_broadcasts` (in `docs/sql/entities-53.sql`, additive and idempotent; drop in
+the rollback file). Columns: title, body, level (`info`/`notice`/`urgent`), author, created
+at, optional expiry, optional archived at.
+
+- **Admin:** `/admin/broadcasts` (`app/(admin)/admin/broadcasts/page.tsx`,
+  `components/admin/broadcasts-manager.tsx`). Compose, choose a level, optionally set an
+  expiry in days, send. The history shows live, expired and archived notes, and archiving
+  keeps the record rather than deleting it.
+- **Writer:** `components/studio/broadcast-banner.tsx` at the top of the contributor
+  dashboard, above the attention strip. A server component, so a note costs no reader or
+  writer JavaScript. `urgent` uses `role="alert"`, the others `role="status"`.
+- **Internal by construction:** nothing on the public site renders it, and
+  `tests/contributors/broadcasts.test.ts` asserts that the blog, home and contributor
+  pages do not reference the banner.
+- Reads are feature-detected: before the SQL is applied the table is missing and the
+  dashboard simply shows no note, rather than a 500. The admin page says to run the SQL.
+- Both actions call `requireAdminSession()` inside the action, not only in the page, so the
+  endpoint is guarded whatever calls it.
+
+### Verification
+
+- `tests/contributors/broadcasts.test.ts` — 7 tests against local Postgres: create and
+  show, empty title refused, over-long body refused, an expired note stays out of the
+  banner but stays in history, archiving hides without deleting and is idempotent, both
+  actions guarded, and the banner is studio-only.
+- `tests/contributors/handbook.test.ts` — 4 tests: every available block is documented,
+  both mention triggers are described, no "coming soon" promises, and the page is linked
+  from the two places writers look.
+- Full suite: 1039 passed, 3 failed (the same pre-existing `lib/news/rewrite.test.ts`).
+- `next build` clean; `tsc --noEmit` clean apart from the three pre-existing errors.
+- Browser, 360x740 and 1280x900: the handbook renders 12 sections with no horizontal
+  overflow and no page errors.
+- Browser, admin at 1280x900: filling the composer and pressing "Send to writers" shows
+  the confirmation and the note at the top of the history.
+- Browser, writer at 360x740 and 1280x900 (real contributor cookie): the note appears at
+  the top of the dashboard, dated, with no horizontal overflow. Archived and expired notes
+  do not appear.

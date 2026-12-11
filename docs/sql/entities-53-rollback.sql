@@ -3,6 +3,7 @@
 -- Drops only what that file created. Nothing else in the database references
 -- these tables, so the order below is safe. `series` is left alone.
 
+DROP TABLE IF EXISTS contributor_broadcasts;
 DROP TABLE IF EXISTS entity_anilist_cache;
 DROP TABLE IF EXISTS entity_edits;
 DROP TABLE IF EXISTS entity_mentions;
