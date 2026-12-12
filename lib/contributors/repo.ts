@@ -100,6 +100,12 @@ export type SubmissionRow = {
   tags: string[] | null
   /** Manual read time in minutes; null means "calculate from the words". */
   read_time_override?: number | null
+  /**
+   * Prompt 54 Part 4.3: when a scheduled piece goes live. Null for everything
+   * that is not scheduled. Optional because a deploy can land before
+   * docs/sql/reader-54.sql adds the column.
+   */
+  scheduled_for?: string | null
   sources: { url: string; label: string }[] | null
   status: SubmissionStatus
   editor_note: string | null

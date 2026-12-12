@@ -19,6 +19,7 @@ const _getFeaturedPosts = cache(
       const rows = await sql`
         SELECT * FROM posts
         WHERE featured = true
+          AND published_at <= NOW() AND archived_at IS NULL
         ORDER BY published_at DESC
         LIMIT ${limit}
       `
@@ -39,6 +40,7 @@ const _getTrendingPosts = cache(
       const rows = await sql`
         SELECT * FROM posts
         WHERE trending = true
+          AND published_at <= NOW() AND archived_at IS NULL
           AND published_at >= NOW() - INTERVAL '7 days'
         ORDER BY views DESC
         LIMIT ${limit}
@@ -60,6 +62,7 @@ const _getRecentPosts = cache(
     async (limit: number, offset: number): Promise<Post[]> => {
       const rows = await sql`
         SELECT * FROM posts
+        WHERE published_at <= NOW() AND archived_at IS NULL
         ORDER BY published_at DESC
         LIMIT ${limit}
         OFFSET ${offset}
@@ -77,6 +80,7 @@ const _getNewsPosts = cache(
       const rows = await sql`
         SELECT * FROM posts
         WHERE category = ${NEWS_CATEGORY}
+          AND published_at <= NOW() AND archived_at IS NULL
         ORDER BY published_at DESC
         LIMIT ${limit}
       `
@@ -93,6 +97,7 @@ export async function getNewsPosts(limit = 4): Promise<Post[]> {
     const rows = await sql`
       SELECT * FROM posts
       WHERE category = ${NEWS_CATEGORY}
+        AND published_at <= NOW() AND archived_at IS NULL
       ORDER BY published_at DESC
       LIMIT ${limit}
     `
@@ -125,6 +130,7 @@ const _getAllPosts = cache(
         const rows = await sql`
           SELECT * FROM posts
           WHERE category = ${category}
+            AND published_at <= NOW() AND archived_at IS NULL
             AND (title ILIKE ${like} OR excerpt ILIKE ${like})
         ORDER BY published_at DESC
         LIMIT ${limit} OFFSET ${offset}
@@ -136,6 +142,7 @@ const _getAllPosts = cache(
         const rows = await sql`
           SELECT * FROM posts
           WHERE category = ${category}
+          AND published_at <= NOW() AND archived_at IS NULL
         ORDER BY published_at DESC
         LIMIT ${limit} OFFSET ${offset}
       `
@@ -146,7 +153,8 @@ const _getAllPosts = cache(
         const like = `%${search}%`
         const rows = await sql`
           SELECT * FROM posts
-          WHERE title ILIKE ${like} OR excerpt ILIKE ${like}
+          WHERE published_at <= NOW() AND archived_at IS NULL
+            AND (title ILIKE ${like} OR excerpt ILIKE ${like})
         ORDER BY published_at DESC
         LIMIT ${limit} OFFSET ${offset}
       `
@@ -155,6 +163,7 @@ const _getAllPosts = cache(
 
       const rows = await sql`
         SELECT * FROM posts
+        WHERE published_at <= NOW() AND archived_at IS NULL
         ORDER BY published_at DESC
         LIMIT ${limit} OFFSET ${offset}
       `
@@ -202,6 +211,7 @@ const _getRelatedPosts = cache(
       const rows = await sql`
         SELECT * FROM posts
         WHERE category = ${category} AND slug <> ${slug}
+          AND published_at <= NOW() AND archived_at IS NULL
         ORDER BY published_at DESC
         LIMIT ${limit}
       `
@@ -223,7 +233,11 @@ export async function incrementPostViews(slug: string): Promise<void> {
 const _getAllSlugs = cache(
   unstable_cache(
     async (): Promise<{ slug: string; published_at: string }[]> => {
-      const rows = await sql`SELECT slug, published_at FROM posts ORDER BY published_at DESC`
+      // The sitemap is a public surface: a scheduled post must not be listed
+      // before its time, and an archived one must drop out.
+      const rows = await sql`SELECT slug, published_at FROM posts
+        WHERE published_at <= NOW() AND archived_at IS NULL
+        ORDER BY published_at DESC`
       return rows as { slug: string; published_at: string }[]
     },
     ['all-slugs'],

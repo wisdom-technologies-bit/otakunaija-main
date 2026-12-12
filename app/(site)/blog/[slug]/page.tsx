@@ -19,6 +19,10 @@ import { BlogViewTracker } from "@/components/blog-view-tracker"
 import { QualifiedViewBeacon } from "@/components/blog/qualified-view-beacon"
 import { ExpandableExcerpt } from "@/components/expandable-excerpt"
 import { CommentsSection } from "@/components/comments/CommentsSection"
+import { PostUpdates } from "@/components/blog/post-updates"
+import { ReportError } from "@/components/blog/report-error"
+import { listPostUpdates } from "@/lib/studio/corrections"
+import { isPubliclyVisible } from "@/lib/studio/workflow"
 import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
 import { StudioRenderer, extractHeadings, type StudioDocument } from "@/components/studio/render/document"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
@@ -115,6 +119,17 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
     notFound()
   }
 
+  // Part 4.7, the public-leak guarantee. A future published_at is a schedule and
+  // an archived_at is a takedown; neither may be readable at this URL. The check
+  // lives here, at the one place a slug becomes a page, rather than in each
+  // query that might forget it.
+  if (!isPubliclyVisible(post)) notFound()
+
+  const postUpdates = await listPostUpdates(post.id)
+  // Only the kinds that admit a published mistake become JSON-LD corrections; a
+  // routine update is not a correction and must not be described as one.
+  const corrections = postUpdates.filter((entry) => entry.kind === "correction" || entry.kind === "retraction_note")
+
   // One extra query ONLY for contributor posts. Existing posts cost nothing
   // extra and render through the original pipeline below.
   const isContributorPost = Boolean(post.contributor_id)
@@ -201,6 +216,16 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 "image": getCoverImage(post, 1200, 630),
                 "datePublished": post.published_at,
                 "dateModified": post.last_modified_at ?? post.published_at,
+                // Part 3.2: the log is what makes dateModified truthful.
+                ...(corrections.length
+                  ? {
+                      "correction": corrections.map((entry) => ({
+                        "@type": "CorrectionComment",
+                        "dateCreated": entry.createdAt.toISOString(),
+                        "text": entry.summary ?? entry.bodyText.slice(0, 300),
+                      })),
+                    }
+                  : {}),
                 "author": {
                   "@type": "Person",
                   "name": post.author,
@@ -427,26 +452,8 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 </section>
               ) : null}
 
-              {mentioned.length > 0 ? (
-                <section aria-labelledby="mentioned-heading" className="mt-10 rounded-xl border border-border bg-card/40 p-4">
-                  <h2 id="mentioned-heading" className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
-                    Mentioned in this article
-                  </h2>
-                  <ul className="mt-3 flex flex-wrap gap-2">
-                    {mentioned.map((entity) => (
-                      <li key={entity.id}>
-                        <Link
-                          href={`/topics/${entity.type}/${entity.slug}`}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-sm hover:bg-muted"
-                        >
-                          <span className="text-xs text-muted-foreground">{ENTITY_TYPE_LABELS[entity.type]}</span>
-                          {entity.name}
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
+              {/* Part 3.2: the corrections box opens the article, before the body. */}
+              <PostUpdates updates={postUpdates} />
 
               {studioDoc ? (
                 <div className="mt-8 xl:grid xl:grid-cols-[200px_minmax(0,1fr)] xl:gap-10">
@@ -537,9 +544,33 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 </div>
               ) : null}
 
+              {/* Part 3: the dated corrections log, then the reader's report link. */}
+              <ReportError slug={post.slug} />
+
               <div className="mt-10">
                 <NewsletterForm />
               </div>
+
+              {mentioned.length > 0 ? (
+                <section aria-labelledby="mentioned-heading" className="mt-10 rounded-xl border border-border bg-card/40 p-4">
+                  <h2 id="mentioned-heading" className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
+                    Mentioned in this article
+                  </h2>
+                  <ul className="mt-3 flex flex-wrap gap-2">
+                    {mentioned.map((entity) => (
+                      <li key={entity.id}>
+                        <Link
+                          href={`/topics/${entity.type}/${entity.slug}`}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-sm hover:bg-muted"
+                        >
+                          <span className="text-xs text-muted-foreground">{ENTITY_TYPE_LABELS[entity.type]}</span>
+                          {entity.name}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
 
               {related.length > 0 ? (
                 <section className="mt-14">

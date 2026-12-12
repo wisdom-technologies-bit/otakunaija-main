@@ -35,6 +35,11 @@ export default function PrivacyPage() {
               contact form. We also collect anonymous analytics such as page views, browser type, country, and
               referral source.
             </p>
+            <p>
+              When you use &quot;Report an error&quot; on an article, we store what you wrote, the passage you had
+              selected if there was one, the email address only if you choose to give it, and a one-way hash of your IP
+              address to stop the form being abused. Reports are read by editors and are never published.
+            </p>
 
             <h2>Our newsletter</h2>
             <p>

@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import Image from "next/image"
 import { notFound } from "next/navigation"
+import { WorkflowPanel } from "@/components/admin/workflow-panel"
 import { requireAdminSession } from "@/lib/contributors/session"
 import { getSubmissionDetail } from "@/lib/contributors/admin-queries"
 import { listSubmissionEvents } from "@/lib/contributors/repo"
@@ -73,6 +74,11 @@ export default async function AdminSubmissionPage({ params }: { params: Promise<
 
   return (
     <div className="space-y-6">
+      <WorkflowPanel
+        submissionId={submission.id}
+        status={submission.status}
+        scheduledFor={submission.scheduled_for ? new Date(submission.scheduled_for).toISOString() : null}
+      />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-primary">

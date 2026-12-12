@@ -17,11 +17,12 @@
 -- ROLLBACK: docs/sql/reader-54-rollback.sql
 --
 -- This file is split into numbered sections that match the prompt's parts:
---   1  handbook (Part 1.1)           6  archive + tombstones (Part 4.6)
---   2  submission comments (1.2)     7  webhooks (Part 4.5, optional)
---   3  broadcast email (1.3)         8  posts reader columns (Part 2)
---   4  SEO columns (1.5)             9  indexes
---   5  workflow (Part 4)            10  verification
+--   1  handbook (Part 1.1)           7  webhooks (Part 4.5, optional -- see note)
+--   2  submission comments (1.2)     8  posts reader columns (Part 2)
+--   3  broadcast email (1.3)         9  indexes
+--   4  SEO columns (1.5)            10  verification
+--   5  workflow (Part 4)            11  corrections (Part 3)
+--   6  archive + tombstones (4.6)   12  error reports (Part 3)
 --
 -- POSTGRES NOTE (the production 42P18 lesson): every parameter inside
 -- jsonb_build_object / to_jsonb / format / concat / coalesce / CASE WHEN /
@@ -203,6 +204,183 @@ CREATE INDEX IF NOT EXISTS posts_breaking_idx
   WHERE breaking_until IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
+-- 5. EDITORIAL WORKFLOW  (Part 4)
+--    One status machine for a submission, one audit row per move. The states
+--    below are the seven the product already used plus the two this prompt
+--    adds: 'scheduled' (approved, waiting for its publication time) and
+--    'archived' (was live, taken down).
+--
+--    draft -> submitted -> approved -> scheduled -> published
+--                    \-> changes_requested -> submitted
+--    any of draft/submitted/approved/scheduled -> withdrawn
+--    submitted/approved -> rejected
+--    published -> archived
+--
+--    posts.published_at in the FUTURE is what makes a scheduled post invisible:
+--    every public query filters on it (see lib/posts.ts). There is no separate
+--    "is it public" flag that can drift out of step with the timestamp.
+-- ---------------------------------------------------------------------------
+ALTER TABLE contributor_submissions
+  ADD COLUMN IF NOT EXISTS scheduled_for timestamptz;
+
+CREATE INDEX IF NOT EXISTS contributor_submissions_scheduled_idx
+  ON contributor_submissions (scheduled_for)
+  WHERE scheduled_for IS NOT NULL;
+
+-- Widen the status CHECK to the two new states. Idempotent: the block finds the
+-- existing constraint by its definition and rewrites it only when it is narrow.
+DO $$
+DECLARE
+  conname text;
+BEGIN
+  SELECT c.conname INTO conname
+    FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+   WHERE t.relname = 'contributor_submissions'
+     AND c.contype = 'c'
+     AND pg_get_constraintdef(c.oid) LIKE '%status%'
+     AND pg_get_constraintdef(c.oid) LIKE '%submitted%'
+     AND NOT (
+           pg_get_constraintdef(c.oid) LIKE '%scheduled%'
+       AND pg_get_constraintdef(c.oid) LIKE '%archived%'
+       AND pg_get_constraintdef(c.oid) LIKE '%unpublished%'
+     )
+   LIMIT 1;
+  IF conname IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE contributor_submissions DROP CONSTRAINT %I', conname);
+    ALTER TABLE contributor_submissions
+      ADD CONSTRAINT contributor_submissions_status_check
+      CHECK (status IN ('draft', 'submitted', 'changes_requested', 'approved',
+                        'scheduled', 'published', 'unpublished', 'rejected',
+                        'withdrawn', 'archived'));
+  END IF;
+END $$;
+
+-- Who moved it, from where to where, and why. Append-only: nothing in the app
+-- updates or deletes a row here, so the history cannot be rewritten by an edit.
+CREATE TABLE IF NOT EXISTS workflow_transitions (
+  id            bigserial    PRIMARY KEY,
+  submission_id integer      NOT NULL
+                             REFERENCES contributor_submissions (id) ON DELETE CASCADE,
+  from_status   text         CHECK (from_status IS NULL OR char_length(from_status) <= 32),
+  to_status     text         NOT NULL CHECK (char_length(to_status) <= 32),
+  actor_type    text         NOT NULL CHECK (actor_type IN ('contributor', 'admin', 'system')),
+  actor_name    text         CHECK (actor_name IS NULL OR char_length(actor_name) <= 320),
+  note          text         CHECK (note IS NULL OR char_length(note) <= 1000),
+  created_at    timestamptz  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS workflow_transitions_submission_idx
+  ON workflow_transitions (submission_id, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- 6. ARCHIVE + TOMBSTONES  (Part 4.6)
+--    Archiving is a soft delete with a public consequence: the URL stops
+--    serving the article and the slug is remembered, so a later post cannot
+--    quietly inherit an address readers already shared.
+-- ---------------------------------------------------------------------------
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS archived_at timestamptz;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS archive_reason text
+  CHECK (archive_reason IS NULL OR char_length(archive_reason) <= 300);
+
+CREATE INDEX IF NOT EXISTS posts_live_idx
+  ON posts (published_at DESC)
+  WHERE archived_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS post_slug_tombstones (
+  slug        text         PRIMARY KEY CHECK (char_length(slug) BETWEEN 1 AND 200),
+  post_id     integer      CHECK (post_id IS NULL OR post_id > 0),
+  archived_at timestamptz  NOT NULL DEFAULT now(),
+  reason      text         CHECK (reason IS NULL OR char_length(reason) <= 300)
+);
+
+-- ---------------------------------------------------------------------------
+-- 11. CORRECTIONS AND UPDATES  (Part 3.1)
+--    An append-only, dated log on the article. Four kinds, because a
+--    clarification is not a correction and a retraction note is not an update:
+--      update          the story moved on
+--      correction      something we published was wrong
+--      clarification   the wording was ambiguous, nothing was wrong
+--      retraction_note the piece was withdrawn, and why
+--    `body_json` is the same strict inline-rich subset the studio uses
+--    (paragraphs, links, marks) so a correction can carry a link to the fix.
+--    `summary` is what the badge and the RSS item show (<=140 chars).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS post_updates (
+  id              bigserial    PRIMARY KEY,
+  post_id         integer      NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
+  kind            text         NOT NULL
+                               CHECK (kind IN ('update', 'correction',
+                                               'clarification', 'retraction_note')),
+  summary         text         CHECK (summary IS NULL OR char_length(summary) BETWEEN 1 AND 140),
+  body_json       jsonb        NOT NULL DEFAULT '{"type":"doc","content":[]}'::jsonb
+                               CHECK (jsonb_typeof(body_json) = 'object'),
+  body_text       text         NOT NULL DEFAULT '' CHECK (char_length(body_text) <= 4000),
+  pinned          boolean      NOT NULL DEFAULT false,
+  -- False for a clarification: it did not change the facts, so the article's
+  -- "Updated" date must not move for it.
+  bumps_modified  boolean      NOT NULL DEFAULT true,
+  created_by_type text         NOT NULL DEFAULT 'admin'
+                               CHECK (created_by_type IN ('admin', 'contributor', 'system')),
+  created_by      text         CHECK (created_by IS NULL OR char_length(created_by) <= 320),
+  created_at      timestamptz  NOT NULL DEFAULT now(),
+  -- Append-only: an entry can be corrected for ten minutes, then it is history.
+  edited_at       timestamptz,
+  hidden_at       timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS post_updates_post_idx
+  ON post_updates (post_id, pinned DESC, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- 12. ERROR REPORTS  (Part 3.3)
+--    The reader's "Report an error" form. One row per report, rate limited by
+--    ip_hash through the existing rate_limits table (action 'error_report').
+--    Nothing here is shown publicly: this is an inbox for staff, and nothing
+--    it contains ever publishes on its own.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS error_reports (
+  id          bigserial    PRIMARY KEY,
+  post_id     integer      CHECK (post_id IS NULL OR post_id > 0),
+  post_slug   text         NOT NULL CHECK (char_length(post_slug) <= 200),
+  -- The passage the reader had selected, when there was one.
+  quote       text         CHECK (quote IS NULL OR char_length(quote) <= 500),
+  message     text         NOT NULL CHECK (char_length(message) BETWEEN 1 AND 1000),
+  contact     text         CHECK (contact IS NULL OR char_length(contact) <= 320),
+  page_url    text         CHECK (page_url IS NULL OR char_length(page_url) <= 1000),
+  status      text         NOT NULL DEFAULT 'new'
+                           CHECK (status IN ('new', 'accepted', 'rejected', 'duplicate')),
+  handled_by  text         CHECK (handled_by IS NULL OR char_length(handled_by) <= 320),
+  handled_at  timestamptz,
+  ip_hash     text         CHECK (ip_hash IS NULL OR char_length(ip_hash) <= 64),
+  created_at  timestamptz  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS error_reports_status_idx
+  ON error_reports (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS error_reports_post_idx
+  ON error_reports (post_slug, created_at DESC);
+
+-- 7. WEBHOOKS  (Part 4.5, optional)
+--    DELIBERATELY NOT CREATED. The brief for this section arrived truncated at
+--    "design around t", so the payload, the signing scheme and the retry policy
+--    are unknown. Inventing an outbound webhook contract that a partner would
+--    then build against is worse than not having one, so nothing is added here
+--    and no code sends anything. Re-send the section and it is a small table
+--    plus a drain in the publish-due cron.
+-- ---------------------------------------------------------------------------
+
+-- ---------------------------------------------------------------------------
+-- 9. INDEXES  (the ones the queries above actually use)
+-- ---------------------------------------------------------------------------
+CREATE INDEX IF NOT EXISTS posts_contributor_idx
+  ON posts (contributor_id)
+  WHERE contributor_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS posts_live_breaking_idx
+  ON posts (breaking_until)
+  WHERE breaking_until IS NOT NULL AND archived_at IS NULL;
+
+-- ---------------------------------------------------------------------------
 -- 10. VERIFICATION  (run these after the file; every one must return a row)
 -- ---------------------------------------------------------------------------
 --   SELECT table_name FROM information_schema.tables
@@ -219,3 +397,13 @@ CREATE INDEX IF NOT EXISTS posts_breaking_idx
 --      AND column_name='onboarded_at';                        -- expect 1 row
 --   SELECT pg_get_constraintdef(oid) FROM pg_constraint
 --    WHERE conname='content_revisions_entity_type_check';     -- expect handbook_page
+--   SELECT table_name FROM information_schema.tables
+--    WHERE table_schema = 'public'
+--      AND table_name IN ('workflow_transitions','post_slug_tombstones',
+--                         'post_updates','error_reports')
+--    ORDER BY table_name;                                    -- expect 4 rows
+--   SELECT column_name FROM information_schema.columns
+--    WHERE table_schema='public' AND table_name='posts'
+--      AND column_name IN ('archived_at','archive_reason');    -- expect 2 rows
+--   SELECT pg_get_constraintdef(oid) FROM pg_constraint
+--    WHERE conname='contributor_submissions_status_check';     -- expect 'scheduled'
