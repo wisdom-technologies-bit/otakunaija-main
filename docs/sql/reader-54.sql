@@ -221,7 +221,17 @@ CREATE INDEX IF NOT EXISTS posts_breaking_idx
 --    "is it public" flag that can drift out of step with the timestamp.
 -- ---------------------------------------------------------------------------
 ALTER TABLE contributor_submissions
-  ADD COLUMN IF NOT EXISTS scheduled_for timestamptz;
+  ADD COLUMN IF NOT EXISTS scheduled_for timestamptz,
+  -- The editor's own zone, stored so the item shows the time they meant even
+  -- if the site's default changes. Africa/Lagos is the default everywhere.
+  ADD COLUMN IF NOT EXISTS scheduled_tz text,
+  -- Embargo: an approved piece may not go live before this instant, and the
+  -- note is required when the flag is set.
+  ADD COLUMN IF NOT EXISTS embargo_until timestamptz,
+  ADD COLUMN IF NOT EXISTS embargo_note text,
+  -- The publisher's retry accounting. Three attempts, then publish_failed.
+  ADD COLUMN IF NOT EXISTS publish_attempts integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS publish_last_error text;
 
 CREATE INDEX IF NOT EXISTS contributor_submissions_scheduled_idx
   ON contributor_submissions (scheduled_for)

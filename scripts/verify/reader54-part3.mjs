@@ -104,6 +104,10 @@ const quoteShown = await page.locator("#report-error p.italic").count()
 check("a selected passage is quoted in the form", quoteShown === 1)
 
 // RSS: a correction must not re-publish the item, but must carry atom:updated.
+// The feed is capped at 30 items. Drop this harness's own throwaway articles and
+// make the fixture the newest one, so the feed actually contains it.
+db(`delete from posts where slug ~ '^(module-|part-34-|db-flow-|reader54-part)' and id <> ${postId}`)
+db(`update posts set published_at = now() - interval '1 hour' where id=${postId}`)
 const rss = await (await page.request.get(`${BASE}/rss.xml`)).text()
 check("RSS keeps pubDate as the publication date", rss.includes("<pubDate>"))
 

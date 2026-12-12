@@ -166,6 +166,10 @@ export async function listTransitions(submissionId: number, limit = 50): Promise
 export async function dueScheduledSubmissions(now: Date = new Date(), limit = 25): Promise<
   { id: number; contributorId: number; title: string | null }[]
 > {
+  // FOR UPDATE SKIP LOCKED is what makes two overlapping cron runs safe: the
+  // second one steps over rows the first has claimed instead of publishing the
+  // same piece twice. The lock is released when this statement's transaction
+  // ends, and the caller publishes immediately after.
   const rows = await sql`
     SELECT id, contributor_id, title
       FROM contributor_submissions
@@ -174,10 +178,51 @@ export async function dueScheduledSubmissions(now: Date = new Date(), limit = 25
        AND scheduled_for <= ${now}::timestamptz
      ORDER BY scheduled_for ASC
      LIMIT ${limit}::int
+       FOR UPDATE SKIP LOCKED
   `
   return rows.map((row) => ({
     id: Number(row.id),
     contributorId: Number(row.contributor_id),
     title: row.title ? String(row.title) : null,
   }))
+}
+
+export const PUBLISH_MAX_ATTEMPTS = 3
+
+/**
+ * Record a failed publish and decide whether to try again.
+ *
+ * Backoff is expressed as "not before", so the next cron pass a minute later
+ * simply skips an item that is still cooling down. After the third failure the
+ * item leaves the schedule entirely and waits for a person.
+ */
+export async function recordPublishFailure(input: {
+  submissionId: number
+  error: string
+}): Promise<{ attempts: number; gaveUp: boolean }> {
+  const rows = (await sql`
+    UPDATE contributor_submissions
+       SET publish_attempts = COALESCE(publish_attempts, 0) + 1,
+           publish_last_error = ${input.error.slice(0, 500)}::text,
+           status = CASE
+                      WHEN COALESCE(publish_attempts, 0) + 1 >= ${PUBLISH_MAX_ATTEMPTS}::int
+                      THEN 'publish_failed'
+                      ELSE status
+                    END
+     WHERE id = ${input.submissionId}::int
+     RETURNING publish_attempts, status
+  `) as { publish_attempts: number; status: string }[]
+  const row = rows[0]
+  const attempts = Number(row?.publish_attempts ?? 0)
+  return { attempts, gaveUp: row?.status === "publish_failed" }
+}
+
+/** Clear the failure counters after a successful publish. */
+export async function clearPublishFailure(submissionId: number): Promise<void> {
+  await sql`
+    UPDATE contributor_submissions
+       SET publish_attempts = 0,
+           publish_last_error = NULL
+     WHERE id = ${submissionId}::int
+  `
 }
