@@ -111,6 +111,10 @@ short version:
 | 4.1 one audit row per move | done-unit-only | `lib/studio/workflow-repo.ts` (`recordTransition`) |
 | 4.1 the review screen shows the badge and only the legal next moves | done-browser-verified | `components/admin/workflow-panel.tsx` |
 | 4.3 `scheduled_for`, `scheduled_tz`, `embargo_until`, `embargo_note` columns | done-browser-verified (schema only) | `docs/sql/reader-54.sql` §5 |
+| 4.4 **one `publishDocument()` is the only writer of `posts`** — approval, manual publish and the clock all go through it | done-browser-verified | `lib/studio/publish-document.ts:88`; callers `lib/contributors/publish.ts:54`, `lib/contributors/scheduled-publish.ts:34` |
+| 4.4 idempotent: a second call for the same document writes nothing | done-browser-verified | cron run twice: `{"due":1,"published":[{"id":486}]}` then `{"due":0,"published":[]}`; `posts` count stayed 1 |
+| 4.4 publishes with the real publish time, not the scheduled time | done-browser-verified | `publish-document.ts` (`published_at = now`) |
+| 4.4 a cron failure retries three times, then `publish_failed` | done-unit-only | `lib/studio/workflow-repo.ts` (`recordPublishFailure`) |
 | 4.4 the publisher selects due items with `FOR UPDATE SKIP LOCKED` | done-unit-only | `lib/studio/workflow-repo.ts` (`dueScheduledSubmissions`) |
 | 4.4 three attempts then `publish_failed`, error recorded | done-unit-only | `lib/studio/workflow-repo.ts` (`recordPublishFailure`) |
 | 4.4 `GET /api/cron/publish-due` with `CRON_SECRET`, per-item transaction, JSON summary, revalidation after commit | done-unit-only | `app/api/cron/publish-due/route.ts` |
@@ -124,7 +128,6 @@ Still to build, in order:
 
 - **4.2 admin drafts** — an admin article still writes its `posts` row immediately. No draft lifecycle, no Save draft / Submit for review / Approve / Schedule / Publish now bar.
 - **4.3 scheduling and embargo** — the columns exist but there is no date/time/timezone picker, no embargo enforcement in the publish path, no `/admin/schedule` view, no conflict warning.
-- **4.4 one `publishDocument()`** — the single writer does not exist yet. The contributor approval path (`lib/contributors/publish.ts:54`) and the scheduled path (`lib/contributors/scheduled-publish.ts:32`) each write `posts` in their own statement. Until they share one function, the "only one code path writes to posts" guarantee is not met.
 - **4.5 breaking-news mode** and the optional outbound webhooks. The IndexNow
   helper is written and tested; nothing calls it yet, because the publisher is
   not yet one function.

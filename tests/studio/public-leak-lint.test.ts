@@ -36,6 +36,7 @@ const STAFF_ONLY = new Map<string, string>([
   ["lib/studio/corrections.ts", "the log reads its own rows and the article's date"],
   ["lib/studio/error-reports.ts", "the report queue is staff only"],
   ["lib/contributors/publish.ts", "the one publish path"],
+  ["lib/studio/publish-document.ts", "the publisher; its only read is a slug lookup"],
   ["lib/contributors/scheduled-publish.ts", "the publisher"],
   ["lib/contributors/repo.ts", "contributor drafts and submissions"],
   ["lib/contributors/admin-queries.ts", "the admin contributor screens"],

@@ -85,12 +85,12 @@ describe("no public surface can see a draft", () => {
 
 describe("drafts only reach posts at approval time", () => {
   it("the only INSERT into posts in the contributor code is the publish path", () => {
-    const files = ["lib/contributors/repo.ts", "lib/contributors/publish.ts", "lib/contributors/admin-queries.ts"]
+    const files = ["lib/contributors/repo.ts", "lib/contributors/publish.ts", "lib/contributors/admin-queries.ts", "lib/studio/publish-document.ts"]
     const inserts = files
       .map((file) => ({ file, source: read(file) }))
       .filter(({ source }) => /INSERT INTO posts/i.test(source))
       .map(({ file }) => file)
-    expect(inserts).toEqual(["lib/contributors/publish.ts"])
+    expect(inserts).toEqual(["lib/studio/publish-document.ts"])
   })
 
   it("posts gains no status column", () => {
