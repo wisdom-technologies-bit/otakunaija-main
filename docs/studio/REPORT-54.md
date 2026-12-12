@@ -115,7 +115,8 @@ short version:
 | 4.3 schedule / unschedule / embargo / lift actions, admin-guarded, each writing an audit row | done-unit-only | `app/actions/schedule.ts:1` |
 | 4.3 `/admin/schedule` list with status, author, local and UTC time, same-minute conflicts | partly — the page renders and is guarded (307 to sign-in when anonymous); it was not driven with an admin session in a browser | `app/(admin)/admin/schedule/page.tsx:1` |
 | 4.3 embargo blocks publication until lifted | done-browser-verified — cron run with an embargo returned `{"due":1,"published":[],"failed":[{"reason":"not_publishable"}]}` and zero posts; after the lift the same item published | `lib/studio/publish-document.ts` (embargo guard) |
-| 4.3 the date/time/timezone picker in the review screen | **not done** — the actions exist, the form does not | — |
+| 4.3 the date/time/timezone picker in the review screen, with a live UTC preview | done-unit-only — built in `components/admin/workflow-panel.tsx`, typechecked and in the production build; NOT driven, because this sandbox has no Playwright browser binary (`browserType.launch: Executable doesn't exist`) | `components/admin/workflow-panel.tsx:1` |
+| 4.3 embargo controls in the same panel (set with a note, lift with a reason) | done-unit-only — same reason | `components/admin/workflow-panel.tsx:1` |
 | 4.5 breaking publish, six-hour badge stamp, mentions synced | partly — action and data path exist; there is no button and no badge rendered on the card or article | `app/actions/schedule.ts` (`publishBreakingAction`) |
 | 4.5 webhooks | **not done** | — |
 | 4.4 **one `publishDocument()` is the only writer of `posts`** — approval, manual publish and the clock all go through it | done-browser-verified | `lib/studio/publish-document.ts:88`; callers `lib/contributors/publish.ts:54`, `lib/contributors/scheduled-publish.ts:34` |
