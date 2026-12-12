@@ -42,6 +42,12 @@ export type PublishDocumentInput = {
   fromStatuses: string[]
   /** When true the item must also be due: scheduled_for <= now. */
   requireDue?: boolean
+  /**
+   * Part 4.3: an embargo blocks publishing before its time. Only a lifted
+   * embargo (recorded with a reason) sets this, and the lift is what the audit
+   * trail shows, not this flag.
+   */
+  embargoOverride?: boolean
   values: PublishDocumentValues
   actorType: "admin" | "system"
   actorName: string
@@ -84,10 +90,15 @@ export async function publishDocument(input: PublishDocumentInput): Promise<Publ
 
   const rows = (await sql`
     WITH target AS (
-      SELECT id, post_id
-        FROM contributor_submissions
-       WHERE id = ${input.submissionId}::int
-         AND status = ANY(string_to_array(${input.fromStatuses.join(",")}::text, ','::text))
+      SELECT s.id, s.post_id
+        FROM contributor_submissions s
+       WHERE s.id = ${input.submissionId}::int
+         AND s.status = ANY(string_to_array(${input.fromStatuses.join(",")}::text, ','::text))
+         AND (
+           ${input.embargoOverride === true}::boolean
+           OR s.embargo_until IS NULL
+           OR s.embargo_until <= ${now}::timestamptz
+         )
          AND (
            ${input.requireDue === true}::boolean = false
            OR (scheduled_for IS NOT NULL AND scheduled_for <= ${now}::timestamptz)

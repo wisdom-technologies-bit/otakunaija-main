@@ -111,6 +111,13 @@ short version:
 | 4.1 one audit row per move | done-unit-only | `lib/studio/workflow-repo.ts` (`recordTransition`) |
 | 4.1 the review screen shows the badge and only the legal next moves | done-browser-verified | `components/admin/workflow-panel.tsx` |
 | 4.3 `scheduled_for`, `scheduled_tz`, `embargo_until`, `embargo_note` columns | done-browser-verified (schema only) | `docs/sql/reader-54.sql` §5 |
+| 4.3 timezone maths through Intl, two-minute lead, DST-correct, 8 unit tests | done-unit-only | `lib/studio/schedule.ts:1`, `tests/studio/schedule.test.ts` |
+| 4.3 schedule / unschedule / embargo / lift actions, admin-guarded, each writing an audit row | done-unit-only | `app/actions/schedule.ts:1` |
+| 4.3 `/admin/schedule` list with status, author, local and UTC time, same-minute conflicts | partly — the page renders and is guarded (307 to sign-in when anonymous); it was not driven with an admin session in a browser | `app/(admin)/admin/schedule/page.tsx:1` |
+| 4.3 embargo blocks publication until lifted | done-browser-verified — cron run with an embargo returned `{"due":1,"published":[],"failed":[{"reason":"not_publishable"}]}` and zero posts; after the lift the same item published | `lib/studio/publish-document.ts` (embargo guard) |
+| 4.3 the date/time/timezone picker in the review screen | **not done** — the actions exist, the form does not | — |
+| 4.5 breaking publish, six-hour badge stamp, mentions synced | partly — action and data path exist; there is no button and no badge rendered on the card or article | `app/actions/schedule.ts` (`publishBreakingAction`) |
+| 4.5 webhooks | **not done** | — |
 | 4.4 **one `publishDocument()` is the only writer of `posts`** — approval, manual publish and the clock all go through it | done-browser-verified | `lib/studio/publish-document.ts:88`; callers `lib/contributors/publish.ts:54`, `lib/contributors/scheduled-publish.ts:34` |
 | 4.4 idempotent: a second call for the same document writes nothing | done-browser-verified | cron run twice: `{"due":1,"published":[{"id":486}]}` then `{"due":0,"published":[]}`; `posts` count stayed 1 |
 | 4.4 publishes with the real publish time, not the scheduled time | done-browser-verified | `publish-document.ts` (`published_at = now`) |
@@ -127,7 +134,7 @@ short version:
 Still to build, in order:
 
 - **4.2 admin drafts** — an admin article still writes its `posts` row immediately. No draft lifecycle, no Save draft / Submit for review / Approve / Schedule / Publish now bar.
-- **4.3 scheduling and embargo** — the columns exist but there is no date/time/timezone picker, no embargo enforcement in the publish path, no `/admin/schedule` view, no conflict warning.
+- **4.3** the picker form itself is missing; enforcement, actions and the list page are in.
 - **4.5 breaking-news mode** and the optional outbound webhooks. The IndexNow
   helper is written and tested; nothing calls it yet, because the publisher is
   not yet one function.
@@ -161,6 +168,29 @@ ok   best-shonen-anime-for-beginners (624 bytes identical)
 
 - `/tmp/shot-p3-article.png` — the log at the top of the article, 1440x900
 - `/tmp/shot-p3-reports.png` — the report queue
+
+## Part 5 — SQL, env, cron
+
+`docs/sql/reader-54.sql` is additive and idempotent and covers every table and
+column the built work uses: `posts.last_modified_at`, `posts.breaking_until`,
+`post_updates`, `error_reports`, `handbook_pages`, `handbook_feedback`,
+`submission_comments`, `contributors.onboarded_at`, and the workflow columns
+(`scheduled_for`, `scheduled_tz`, `embargo_until`, `embargo_note`,
+`publish_attempts`, `publish_last_error`) with their indexes. The rollback file
+drops them in reverse order.
+
+Run order: `docs/sql/entities-53.sql` (already on `main`), then
+`docs/sql/reader-54.sql`. Verify with:
+
+```sql
+select column_name from information_schema.columns
+ where table_name = 'posts' and column_name in ('last_modified_at','breaking_until');
+select count(*) from post_updates;
+select count(*) from error_reports;
+```
+
+No new environment variables are required. `INDEXNOW_KEY` is optional; when it
+is absent nothing is submitted and nothing fails.
 
 ## Owner action needed
 
