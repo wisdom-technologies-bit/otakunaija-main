@@ -114,6 +114,8 @@ short version:
 | 4.4 the publisher selects due items with `FOR UPDATE SKIP LOCKED` | done-unit-only | `lib/studio/workflow-repo.ts` (`dueScheduledSubmissions`) |
 | 4.4 three attempts then `publish_failed`, error recorded | done-unit-only | `lib/studio/workflow-repo.ts` (`recordPublishFailure`) |
 | 4.4 `GET /api/cron/publish-due` with `CRON_SECRET`, per-item transaction, JSON summary, revalidation after commit | done-unit-only | `app/api/cron/publish-due/route.ts` |
+| 4.5 IndexNow: payload builder, key gate, short timeout, never throws | done-unit-only | `lib/studio/indexnow.ts:1`, `tests/studio/indexnow.test.ts` |
+| 4.5 the key file at `/<key>.txt` | **not done** — serving it needs a root dynamic route, which would shadow every unmatched path; it needs a deliberate decision, not a guess | — |
 | 4.6 archive: `archived_at`, tombstone, revalidation, restore | done-unit-only | `app/actions/post-lifecycle.ts` (`archivePostAction`, `restorePostAction`) |
 | 4.7 public-leak guarantee: `published_at <= NOW()` and `archived_at IS NULL` on every public query, plus a guard at the one place a slug becomes a page | done-browser-verified | `lib/posts.ts`, `app/(site)/blog/[slug]/page.tsx:118` |
 | 4.7 lint test: every file that reads `posts` is filtered or named as staff-only | done-unit-only | `tests/studio/public-leak-lint.test.ts` |
@@ -123,7 +125,9 @@ Still to build, in order:
 - **4.2 admin drafts** — an admin article still writes its `posts` row immediately. No draft lifecycle, no Save draft / Submit for review / Approve / Schedule / Publish now bar.
 - **4.3 scheduling and embargo** — the columns exist but there is no date/time/timezone picker, no embargo enforcement in the publish path, no `/admin/schedule` view, no conflict warning.
 - **4.4 one `publishDocument()`** — the single writer does not exist yet. The contributor approval path (`lib/contributors/publish.ts:54`) and the scheduled path (`lib/contributors/scheduled-publish.ts:32`) each write `posts` in their own statement. Until they share one function, the "only one code path writes to posts" guarantee is not met.
-- **4.5 breaking-news mode**, IndexNow, the optional outbound webhooks.
+- **4.5 breaking-news mode** and the optional outbound webhooks. The IndexNow
+  helper is written and tested; nothing calls it yet, because the publisher is
+  not yet one function.
 - **4.6 a true 410** — an archived URL currently answers 404 through `notFound()`. A 410 needs a status the App Router page cannot set; it needs middleware or a route handler. The tombstone data is written, the response code is not.
 - **4.8 contributor tabs** (Approved / Scheduled / Archived) and the notification per transition.
 - **4.9 PARITY.md rows** for the new capabilities.
