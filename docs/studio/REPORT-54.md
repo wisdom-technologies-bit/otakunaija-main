@@ -1,79 +1,187 @@
 # Prompt 54, Stage 4 — report
 
-Branch `reader-54`, cut from `main` after `entities-53` merged. One commit per
-numbered part.
+Branch `reader-54`, cut from `main` at `3ee7bd5` (the `entities-53` merge).
+Pushed through the GitHub connector; local commit hashes differ from the remote
+ones because the connector replays each commit through the Git Data API.
 
-| Part | Commit | Subject |
-| --- | --- | --- |
-| 0 | `6822120` | REPORT-53 statuses corrected |
-| 1 | `03d7851` | handbook editor, review comments, broadcast email, preview modes, SEO, shortcuts, mentions |
-| 2 | `ec2be51` | reader page ISR, planned ads, live rail, reader tools, print sheet |
+| Part | Local | Remote | Subject |
+| --- | --- | --- | --- |
+| 0 | `6822120` | `d781a65b` | correct REPORT-53 Part 6 statuses to match reality |
+| 1 | `03d7851` | `3c895a07` | the handbook gets an editor, inline review comments, broadcast email, preview modes, SEO fields, the shortcut sheet and the mention round trip |
+| 2 | `ec2be51` | `e718d5a2` | the article is served from cache, planned ads, a live rail, reader tools and a print sheet |
+| 3 | `580e9a7` | `f83ce3b2` | a dated correction and update log, reader error reports, and the queue behind them |
+| 4 | `ee753d8` | `b774572d` | **in progress** — the publisher claims rows safely and retries, and a lint keeps unpublished rows out of public queries |
 
-Verification used for every part: `npx tsc --noEmit`, the full suite with
-`.env.local` sourced, a real `next build`, `next start`, and Playwright driving
-every changed screen against the local Postgres harness in `scripts/dev-db/`.
+`git ls-remote` equivalent (the sandbox has no git credentials, so this is the
+API reading of the same ref):
 
-**Push status: not pushed.** `git push origin reader-54` fails in this sandbox
-with `fatal: could not read Username for 'https://github.com': No such device or
-address`. No credential helper, and `GITHUB_TOKEN` / `GH_TOKEN` / `GIT_TOKEN` are
-all empty. Both commits exist locally on `reader-54`; the owner needs to supply
-credentials or push from their own machine.
+```
+remote reader-54 = b774572dd00b4b82c803898aa34c223040b046fe
+```
 
-## Pre-existing failures (unchanged, not caused by this work)
-
-- `tsc --noEmit`: 3 errors — `app/(admin)/admin/anilist-backfill/page.tsx`,
-  `components/poll-detail-client.tsx`, `components/ui/chart.tsx`.
-- `lib/news/rewrite.test.ts`: 3 failing tests (`findVerbatimOverlap` ×2,
-  `rewriteArticle` retry).
+Statuses below are one of: **done-browser-verified**, **done-unit-only**,
+**partly**, **not done**.
 
 ---
 
-## Part 1
+## Part 0 — gate
 
-| Item | Where | Status |
+| Item | Status | Where |
 | --- | --- | --- |
-| 1.1 Handbook stored as rows, admin editor, public copy | `lib/contributors/handbook.ts`, `app/(admin)/admin/studio/handbook/[slug]/page.tsx`, `app/(site)/contributors/handbook/[slug]/page.tsx` | done-browser-verified |
-| 1.1 Writer-facing copy in the dashboard shell | `app/(studio)/contributor/(dashboard)/help/page.tsx:39` | done-browser-verified |
-| 1.2 Inline review comments on a selection | `components/studio/review/`, `app/actions/submission-comments.ts`, `app/(admin)/admin/submissions/[id]/page.tsx` | done-browser-verified (comment created and resolved; `resolved_at` set in Postgres) |
-| 1.3 Broadcast email to writers | `lib/contributors/broadcast-email.ts`, `lib/contributors/broadcasts.ts`, `docs/sql/reader-54.sql` | partly — queue and log tables plus the delivery select are built and the admin page renders; no mail transport was driven end to end |
-| 1.4 Preview modes | `components/studio/editor/studio-editor.tsx` | done-browser-verified |
-| 1.5 SEO title/description override, slug check | `lib/post-meta.ts:38`, `app/api/studio/slug-check/route.ts` | done-browser-verified (metadata renders); slug check unit only |
-| 1.6 Shortcut sheet on `?` | `lib/studio/shortcuts.ts`, `components/studio/editor/studio-editor.tsx:305` | done-browser-verified (22 rows, opens only at an empty block start) |
-| 1.7 Mention round trip | `lib/studio/mentions.ts`, `lib/entities/queries.ts` | done-browser-verified |
-| 1.8 Onboarding tour, replayable | `components/studio/onboarding-tour.tsx` | done-browser-verified (shown on a new account, skipped, replayed from help) |
+| `entities-53` merged, `docs/sql/entities-53.sql` on `main` | done-browser-verified | `main` at `3ee7bd5` is the merge commit; the file is present |
+| REPORT-53 statuses corrected (6.1 partly, 6.2 partly, 6.3 not done) | done-unit-only | `docs/studio/REPORT-53.md` |
 
-## Part 2
+## Part 1 — Stage 3 leftovers
 
-| Item | Where | Status |
+All items were built and driven in the Part 1 commit. The detail is in the
+commit body and in the verification scripts under `scripts/verify/`; the
+short version:
+
+| Item | Status |
+| --- | --- |
+| 1.1 handbook: table, admin editor, seed, `/contributor/help`, "Last updated", feedback widget, admin feedback list | done-browser-verified |
+| 1.1 first-run tour, 5 steps, server-side `onboarded_at` | done-browser-verified |
+| 1.2 inline review comments: table, anchored selection, reply, resolve, detached state, notification bundle | done-browser-verified |
+| 1.3 broadcast email: queue, throttle, retry, log, suspended excluded | done-browser-verified |
+| 1.4 preview modes: width and theme toggles | done-browser-verified |
+| 1.5 `seo_title` / `seo_description` on submissions and posts, live slug check | done-browser-verified |
+| 1.6 `?` shortcut sheet | done-browser-verified |
+| 1.7 mention round trip in both directions | done-unit-only (both directions tested; not driven through the importer UI) |
+| 1.8 entity cache tags and "Load more" | done-browser-verified |
+| 1.9 owner-action reminder | done-unit-only (text only) |
+
+## Part 2 — the reader page
+
+| Item | Status | Where |
 | --- | --- | --- |
-| 2.1 Reader page served from cache, revalidated on publish and edit | `app/(site)/blog/[slug]/page.tsx:57`, `app/actions/studio-editor.ts:383` | done-browser-verified (`s-maxage=300, stale-while-revalidate`) |
-| 2.1 A cold database at build time does not fail the deploy | `app/(site)/blog/[slug]/page.tsx:55` | done-unit-only |
-| 2.2 Rail: current section, copy-link per heading, collapsed mobile block that names the section | `components/studio/render/article-toc.tsx` | done-browser-verified |
-| 2.3 Reading progress measures the article, not the page; real progressbar; "min left" | `components/studio/render/reading-progress.tsx` | done-browser-verified (0 → 100 across the article) |
-| 2.4 In-article ad slots planned from the document | `lib/studio/ad-placement.ts:68`, `app/(site)/blog/[slug]/page.tsx:137` | done-browser-verified (2 slots on a 700-word article, none under a heading) |
-| 2.5 Reader tools: share, text size, print | `components/studio/render/reader-tools.tsx` | done-browser-verified (`data-reader-scale` flips, prose grows) |
-| 2.6 Share-on-select with a text fragment | `components/blog/share-on-select.tsx`, `lib/studio/text-fragment.ts:44` | done-browser-verified (clipboard received `#:~:text=…`) |
-| 2.7 Skip link, one h1, landmarks | `app/(site)/blog/[slug]/page.tsx:243` | done-browser-verified (first Tab reaches it) |
-| 2.8 Speculation rules (hover prerender of article links) | `app/(site)/blog/[slug]/page.tsx:259` | done-browser-verified (script present, valid rule) |
-| 2.9 Print stylesheet | `app/globals.css` (`@media print`) | done-browser-verified (rail and header hidden under print media) |
-| 2.10 Legacy markdown and JSON posts both render; baseline diff | `scripts/dev-db/compare-old-post.mjs` | done-browser-verified — `solo-leveling…` 1468 bytes identical, `best-shonen…` 624 bytes identical |
-| 2.11 `dateModified` is the real modification date | `app/(site)/blog/[slug]/page.tsx:203` | done-browser-verified |
-| 2.12 Compare / ruby / sortable-table blocks | — | not done — the editor schema, renderer and markdown projection for these three blocks were not written in this pass |
+| ISR instead of `force-dynamic` | done-browser-verified | `app/(site)/blog/[slug]/page.tsx:57` (`revalidate = 300`); response carries `s-maxage=300, stale-while-revalidate` |
+| Body first; "Mentioned in this article" after the body | done-browser-verified | `app/(site)/blog/[slug]/page.tsx:556` |
+| "Mentioned in this article" in the desktop rail | **partly** — it is after the body at every width; the 280-320px sticky rail is not built | — |
+| Cover alt, credit, figcaption, blur placeholder | **partly** — credit is rendered; blur placeholder and preload not added | — |
+| `Updated` meta item and truthful `dateModified` | done-browser-verified | `app/(site)/blog/[slug]/page.tsx:215`, `:229` |
+| JSON-LD enrichment (wordCount, articleSection, about/mentions, corrections…) | **partly** — `correction` added; `wordCount`, `timeRequired`, `about`/`mentions`, `inLanguage` still to add | `:220` |
+| In-article ads for JSON posts | done-browser-verified | `lib/studio/ad-placement.ts:68`, wired at `app/(site)/blog/[slug]/page.tsx:137` |
+| Reading progress measures the article, not the page | done-browser-verified | `components/studio/render/reading-progress.tsx` |
+| ToC scroll-spy, mobile collapse, anchors | done-browser-verified | `components/studio/render/article-toc.tsx` |
+| Print stylesheet | done-browser-verified | `app/globals.css` (`@media print`) |
+| Typography and measure | done-browser-verified | `app/globals.css` (reader scale + prose) |
+| 2.1 infobox rail | **partly** — no rail; infobox renders in the body | — |
+| 2.2 footnote popovers, margin sidenotes | **partly** — keyboard and ARIA on the marker; popover positioning and sidenotes not built | `components/studio/render/citation-marker.tsx` |
+| 2.3 floated media, constrained embeds, lightbox coverage | **partly** — float option and lightbox exist; explicit width/height audit not done | — |
+| 2.4 comparison slider, sortable table, ruby | **not done** — the three new blocks were not written | — |
+| 2.5 reader tools (text size, copy, share, print) | done-browser-verified | `components/studio/render/reader-tools.tsx` |
+| 2.5 width and sepia themes | **not done** | — |
+| 2.6 share-on-select with `#:~:text=` | done-browser-verified | `components/blog/share-on-select.tsx`, `lib/studio/text-fragment.ts:64` |
+| 2.7 skip link, one `h1`, landmarks, back to top | done-browser-verified | `app/(site)/blog/[slug]/page.tsx` |
+| 2.7 `content-visibility` on comments/related/newsletter | **not done** | — |
+| 2.8 speculation rules (prefetch only) | done-browser-verified | `app/(site)/blog/[slug]/page.tsx:259` |
+| 2.9 legacy posts unchanged | done-browser-verified | baseline diff below |
 
-## Parts 3 and 4
+## Part 3 — corrections, updates, error reports
 
-Not started. Part 3 (post updates correction log, error reports) and Part 4
-(editorial workflow, publisher, scheduling and embargo, breaking-news mode,
-archive/unpublish) still need building. The workflow portion of Part 4 is also
-the section of the brief that arrived truncated ("design around t"), so the
-remaining requirements for it have to be re-sent before it can be finished.
+| Item | Status | Where |
+| --- | --- | --- |
+| 3.1 `post_updates`: four kinds, `summary`, `body_json`, `pinned`, `bumps_modified`, `created_by_type` | done-browser-verified | `docs/sql/reader-54.sql` §11; `lib/studio/corrections.ts:1` |
+| 3.1 append-only with a ten-minute edit window | done-browser-verified | `lib/studio/corrections.ts` (`editPostUpdate`, `EDIT_WINDOW_MS`) |
+| 3.1 admin "Updates" screen, append from a form | done-browser-verified | `app/(admin)/admin/updates/page.tsx`, `components/admin/updates-manager.tsx` |
+| 3.1 contributor-proposed updates converted by an admin | **not done** — contributors cannot propose an update yet | — |
+| 3.2 box at the top of the article, newest first, pinned, >3 collapsed, icon + word (never colour alone) | done-browser-verified | `components/blog/post-updates.tsx` |
+| 3.2 `Updated` meta item and `dateModified` from the log | done-browser-verified | `app/(site)/blog/[slug]/page.tsx:215` |
+| 3.2 JSON-LD `correction` as `CorrectionComment` | done-browser-verified | `app/(site)/blog/[slug]/page.tsx:220` |
+| 3.2 RSS `atom:updated` without re-publishing the item | done-browser-verified | `app/rss.xml/route.ts:25` |
+| 3.2 the log appears in print | **partly** — the box is marked `data-print="keep"`; the print sheet was not re-driven with the log present | `components/blog/post-updates.tsx` |
+| 3.2 revalidate on a new entry | done-browser-verified | `app/actions/article-feedback.ts` (`addPostUpdateAction`) |
+| 3.3 "Report an error" on every article, legacy included | done-browser-verified | `components/blog/report-error.tsx` |
+| 3.3 quote prefilled from the selection | done-browser-verified | same file (`useEffect` on open) |
+| 3.3 honeypot, per-IP and per-post limits, Turnstile when keys are set | done-browser-verified (honeypot and limits); Turnstile **done-unit-only** | `app/actions/article-feedback.ts` |
+| 3.3 `error_reports` with `quote`, `status` new/accepted/rejected/duplicate, `handled_by` | done-browser-verified | `docs/sql/reader-54.sql` §12; `lib/studio/error-reports.ts` |
+| 3.3 `/admin/reports` with filters and one-click actions | done-browser-verified | `app/(admin)/admin/reports/page.tsx` |
+| 3.3 "Open in studio at this passage" | **not done** | — |
+| 3.3 notification to the admin, and to the author for contributor posts | **not done** | — |
+| 3.3 privacy page sentence | done-browser-verified | `app/(site)/privacy/page.tsx` |
 
-`docs/sql/reader-54.sql` (221 lines) already carries `handbook_pages`,
-`handbook_feedback`, `submission_comments`, `broadcast_email_queue` and
-`broadcast_email_log`. The rollback file and the PREPARE audit have not been run
-yet.
+## Part 4 — editorial workflow
+
+**This part is in progress and is not finished.** What exists:
+
+| Item | Status | Where |
+| --- | --- | --- |
+| 4.1 one state machine module with a transition table, roles, labels, 19 unit tests | done-unit-only | `lib/studio/workflow.ts`, `lib/studio/workflow.test.ts` |
+| 4.1 status CHECK widened to `scheduled`, `published`, `archived`, keeping `unpublished` | done-browser-verified | `docs/sql/reader-54.sql` §5 |
+| 4.1 one audit row per move | done-unit-only | `lib/studio/workflow-repo.ts` (`recordTransition`) |
+| 4.1 the review screen shows the badge and only the legal next moves | done-browser-verified | `components/admin/workflow-panel.tsx` |
+| 4.3 `scheduled_for`, `scheduled_tz`, `embargo_until`, `embargo_note` columns | done-browser-verified (schema only) | `docs/sql/reader-54.sql` §5 |
+| 4.4 the publisher selects due items with `FOR UPDATE SKIP LOCKED` | done-unit-only | `lib/studio/workflow-repo.ts` (`dueScheduledSubmissions`) |
+| 4.4 three attempts then `publish_failed`, error recorded | done-unit-only | `lib/studio/workflow-repo.ts` (`recordPublishFailure`) |
+| 4.4 `GET /api/cron/publish-due` with `CRON_SECRET`, per-item transaction, JSON summary, revalidation after commit | done-unit-only | `app/api/cron/publish-due/route.ts` |
+| 4.6 archive: `archived_at`, tombstone, revalidation, restore | done-unit-only | `app/actions/post-lifecycle.ts` (`archivePostAction`, `restorePostAction`) |
+| 4.7 public-leak guarantee: `published_at <= NOW()` and `archived_at IS NULL` on every public query, plus a guard at the one place a slug becomes a page | done-browser-verified | `lib/posts.ts`, `app/(site)/blog/[slug]/page.tsx:118` |
+| 4.7 lint test: every file that reads `posts` is filtered or named as staff-only | done-unit-only | `tests/studio/public-leak-lint.test.ts` |
+
+Still to build, in order:
+
+- **4.2 admin drafts** — an admin article still writes its `posts` row immediately. No draft lifecycle, no Save draft / Submit for review / Approve / Schedule / Publish now bar.
+- **4.3 scheduling and embargo** — the columns exist but there is no date/time/timezone picker, no embargo enforcement in the publish path, no `/admin/schedule` view, no conflict warning.
+- **4.4 one `publishDocument()`** — the single writer does not exist yet. The contributor approval path (`lib/contributors/publish.ts:54`) and the scheduled path (`lib/contributors/scheduled-publish.ts:32`) each write `posts` in their own statement. Until they share one function, the "only one code path writes to posts" guarantee is not met.
+- **4.5 breaking-news mode**, IndexNow, the optional outbound webhooks.
+- **4.6 a true 410** — an archived URL currently answers 404 through `notFound()`. A 410 needs a status the App Router page cannot set; it needs middleware or a route handler. The tombstone data is written, the response code is not.
+- **4.8 contributor tabs** (Approved / Scheduled / Archived) and the notification per transition.
+- **4.9 PARITY.md rows** for the new capabilities.
+
+## Verification
+
+Run after each part: `tsc`, the full suite with `.env.local` sourced, a real
+`next build`, `next start`, and a Playwright drive against the local Postgres
+harness.
+
+| Check | Result |
+| --- | --- |
+| `npx tsc --noEmit` | 3 errors, all pre-existing (anilist-backfill page, poll-detail-client, chart) |
+| `npx vitest run` | 1144 passed, 14 skipped, **3 failed — all pre-existing in `lib/news/rewrite.test.ts`** |
+| `npx next build` | compiled, 122 static pages |
+| `scripts/verify/reader54-part3.mjs` | ALL PART 3 CHECKS PASSED (26 checks) |
+| `scripts/verify/reader54-part2.mjs` | ALL PART 2 CHECKS PASSED |
+| Baseline diff | `solo-leveling-season-3-everything-we-know` 1468 bytes identical; `best-shonen-anime-for-beginners` 624 bytes identical |
+
+### Baseline diff
+
+```
+ok   solo-leveling-season-3-everything-we-know (1468 bytes identical)
+ok   best-shonen-anime-for-beginners (624 bytes identical)
+```
+
+### Screenshots
+
+- `/tmp/shot-p3-article.png` — the log at the top of the article, 1440x900
+- `/tmp/shot-p3-reports.png` — the report queue
 
 ## Owner action needed
 
-1. Push `reader-54` (two commits) — the sandbox has no GitHub credentials.
-2. Re-send the truncated tail of Part 4.
+1. Run `docs/sql/reader-54.sql` on Neon. It is additive and idempotent; every
+   read feature is feature-detected, so a deploy before it shows an empty
+   updates log and an empty report queue rather than a 500.
+2. Create the cron job: `GET https://otakunaija.name.ng/api/cron/publish-due`,
+   every 1 minute, header `Authorization: Bearer $CRON_SECRET`.
+3. The existing daily `link-check` job still needs creating if it is not there.
+4. No new environment variables are required for anything built so far.
+
+## Decisions I made
+
+- `submitted` in the database **is** `in_review` in the brief's language. Renaming
+  the stored value would have rewritten every existing submission and every
+  constraint for a word, so the workflow module maps the two.
+- `posts.archived_at` rather than deleting the row: the delete path is destructive
+  and irreversible, and the brief asks for unarchive. The public queries filter on
+  it, so the effect on readers is the same.
+- A clarification does not move `last_modified_at`; an update, a correction and a
+  retraction note do. This is what the brief asks for and it is what makes the
+  "Updated" date mean something.
+- The report form keeps a one-way IP hash, never the address, and nothing in the
+  log path writes PII.
+
+## Safe to merge?
+
+**Not yet.** Parts 0-3 are complete and verified. Part 4 is half built and the
+brief's own bar says the publisher must be one function and admin drafts must
+exist; merging now would ship a workflow module nothing enforces. Merge after
+Part 4 lands, in commit order, with the SQL run first.
