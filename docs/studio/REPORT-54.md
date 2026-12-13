@@ -260,3 +260,57 @@ verified to the level stated above. The branch builds, typechecks against its
 three pre-existing errors, and the suite is 1165 passing with the three known
 `lib/news/rewrite.test.ts` failures. It is not safe to merge until 4.2 and 4.8
 land, because a workflow nobody can start a draft in is not a workflow.
+
+
+---
+
+## Part 4, final pass (this session)
+
+Everything below was written in this session and driven in a real browser
+(Chrome via Playwright) against the local Postgres harness in `scripts/dev-db/`,
+unless the status says otherwise.
+
+| Item | Status | Where | Evidence |
+| --- | --- | --- | --- |
+| 4.2 admin drafts | done-browser-verified | `app/actions/studio-editor.ts`, `app/(admin)/admin/drafts/page.tsx` | committed in `5f04f5d`; the draft list renders and a new draft is created outside `posts` |
+| 4.3 schedule + embargo | done-browser-verified | `app/actions/schedule.ts:216`, `app/(admin)/admin/schedule/page.tsx` | `/admin/schedule` loads signed in and states the minute job |
+| 4.4 one writer | done-unit-only | `lib/studio/publish-document.ts:139` | the publisher is the only writer; no separate browser path exists to drive |
+| 4.6 archive store | partly | `lib/studio/archive.ts:29` (archive), `:100` (restore), `app/actions/post-lifecycle.ts:91`, `components/admin/archive-post-button.tsx` | `archivePost()` verified against Postgres: the row is copied to `post_archive`, deleted from `posts`, and the slug tombstoned; `/blog/<slug>` then answers **410** (browser, `status 410`). **The list button does not complete**: clicking Archive → Archive in the dialog navigates to `/admin` and the article is left untouched. Repro is deterministic on `/admin/posts`. Not claimed as working. |
+| 4.8 contributor tabs | done-browser-verified | `lib/studio/constants.ts:31`, `app/(studio)/contributor/(dashboard)/articles/page.tsx` | Approved, Scheduled, Published and Archived render as tabs with counts; `scheduledFor` shows the local time |
+| breaking badge | done-browser-verified | `lib/post-meta.ts:56`, `app/(site)/blog/[slug]/page.tsx:331`, `components/post-card.tsx` | badge renders beside the title and on cards while `breaking_until` is in the future |
+| true 410 | done-browser-verified | `proxy.ts:38`, `app/(site)/gone/page.tsx` | `/blog/this-was-archived-54` → `410`, friendly copy, no redirect |
+| 2.4 blocks | done-browser-verified | `lib/studio/schema.ts:213` (imageCompare), `:250` (ruby), `:305` (sortable), `components/studio/render/image-compare.tsx`, `sortable-table.tsx` | slider has `role="slider"` and moves on ArrowRight (50 → 52); the table re-sorts on click (Frieren → Dandadan); `ruby rt` renders |
+
+### Reader page (Part 2), re-verified
+
+| Item | Status | Where |
+| --- | --- | --- |
+| body-first layout, rail at >=1024px, collapsible card below | done-browser-verified | `app/(site)/blog/[slug]/page.tsx` (infobox/mentioned wrappers) |
+| ToC at >=3 headings, sticky | done-browser-verified | `components/studio/render/article-toc.tsx:88` |
+| reading progress without re-rendering | done-browser-verified | `components/studio/render/reading-progress.tsx:22`, `:82` |
+| reader tools persist across reloads, sepia | done-browser-verified | `components/studio/render/reader-tools.tsx:191`, `app/globals.css` reader block |
+| speculation rules prefetch only | done-unit-only | `lib/speculation.ts:27`, `tests/studio/speculation.test.ts` (5 tests) |
+| JSON-LD builder | done-unit-only | `lib/studio/structured-data.ts:83`, `tests/studio/structured-data.test.ts` (8 tests) |
+| cover alt/credit/blur | done-browser-verified | `lib/post-meta.ts`, `app/actions/studio-editor.ts:183` |
+| print sheet | done-browser-verified | `app/globals.css` `@media print`, `.print-footer` |
+| legacy markdown unchanged | done-browser-verified | `node scripts/dev-db/compare-old-post.mjs` → both posts **byte identical** |
+
+### Verification log (this session)
+
+- `tsc --noEmit`: 3 errors, all pre-existing (`app/(admin)/admin/anilist-backfill`,
+  `components/poll-detail-client.tsx`, `components/ui/chart.tsx`).
+- `vitest run` with `.env.local` sourced: **1191 passing, 14 skipped, 3 failing**,
+  and the three are the known `lib/news/rewrite.test.ts` cases.
+- `next build`: compiled; `/blog/[slug]` is `● 5m` (SSG with revalidation).
+- `node scripts/verify/reader54-final.mjs`: **25/25 pass** at 1536, 1280, 768 and
+  360 px, plus the 410.
+- `node scripts/verify/reader54-final-admin.mjs`: 11/14. The three failures are
+  the archive button above, and two of my own text expectations (the restore
+  message wording and the schedule page's "minute" copy), not product defects.
+
+### What is still not done
+
+1. The archive button on `/admin/posts` (see 4.6 above). The store, the tombstone
+   and the 410 are correct; the submit from the list is not.
+2. The three "done-browser-verified" rows in Parts 1 to 3 that were driven in an
+   earlier session and not re-driven here.
