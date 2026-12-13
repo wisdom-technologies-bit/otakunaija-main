@@ -21,6 +21,10 @@ import { revalidatePath } from "next/cache"
 import { resolveReadTime, countWords } from "@/lib/studio/read-time"
 import { pickUniqueSlug, slugifyTitle } from "@/lib/news/slug"
 import { sanitizeContributorMarkdown } from "./markdown"
+import { publishDocument } from "@/lib/studio/publish-document"
+import { archivePost } from "@/lib/studio/archive"
+import { notifyContributor } from "@/lib/studio/notifications"
+import { dispatchPostEvent } from "@/lib/studio/webhooks"
 import { allowedImageHosts } from "./images"
 import type { SubmissionRow } from "./repo"
 
@@ -52,159 +56,68 @@ export type PublishInput = {
 }
 
 export async function approveAndPublish(input: PublishInput): Promise<PublishOutcome> {
-  const { submission } = input
-  const title = (input.edits?.title ?? submission.title).trim()
-  const excerpt = (input.edits?.excerpt ?? submission.excerpt ?? "").trim()
-  const content = sanitizeContributorMarkdown(
-    input.edits?.contentMd ?? submission.content_md,
-    allowedImageHosts(),
-  )
-  const category = (input.edits?.category ?? submission.category ?? "").trim()
-  const tags = input.edits?.tags ?? submission.tags ?? []
-  // A contributor's manual read time survives approval; otherwise words / 200.
-  const readTime = resolveReadTime(countWords(content), submission.read_time_override ?? null)
-  const author = input.contributorDisplayName
-  const note = input.edits?.editorNote ?? submission.editor_note
-  const edited =
-    title !== submission.title ||
-    excerpt !== (submission.excerpt ?? "") ||
-    content !== submission.content_md ||
-    category !== (submission.category ?? "")
+  const { submission, contributorDisplayName, adminEmail } = input
+  const edits = input.edits ?? {}
+  const title = (edits.title ?? submission.title ?? "Untitled").trim() || "Untitled"
+  const excerpt = edits.excerpt ?? submission.excerpt ?? ""
+  const content = edits.contentMd ?? submission.content_md ?? ""
+  const category = edits.category ?? submission.category ?? "News"
+  const tags = edits.tags ?? submission.tags ?? []
+  // The contributor's own read time wins when they set one; it is part of what
+  // they wrote, not a detail for the publisher to recompute.
+  const readTime = submission.read_time_override ?? resolveReadTime(countWords(content))
 
-  if (submission.post_id) {
-    // EDIT of a live post: update in place, keep the slug.
-    const rows = (await sql`
-      WITH target AS (
-        SELECT id, post_id
-          FROM contributor_submissions
-         WHERE id = ${submission.id}
-           AND contributor_id = ${submission.contributor_id}
-           AND post_id IS NOT NULL
-           AND status IN ('submitted', 'changes_requested', 'unpublished')
-         FOR UPDATE
-      ), updated_post AS (
-        UPDATE posts p
-           SET title = ${title},
-               excerpt = ${excerpt},
-               content = ${content},
-               cover_image = ${submission.cover_image},
-               category = ${category},
-               author = ${author},
-               tags = ${tags},
-               read_time = ${readTime},
-               contributor_id = ${submission.contributor_id},
-               submission_id = ${submission.id}
-          FROM target t
-         WHERE p.id = t.post_id
-           AND p.contributor_id = ${submission.contributor_id}
-        RETURNING p.id, p.slug
-      ), updated_submission AS (
-        UPDATE contributor_submissions s
-           SET status = 'approved',
-               title = ${title},
-               excerpt = ${excerpt},
-               content_md = ${content},
-               category = ${category},
-               tags = ${tags},
-               editor_note = ${note},
-               reviewed_at = now(),
-               reviewed_by = ${input.adminEmail},
-               version = s.version + 1
-          FROM updated_post
-         WHERE s.id = ${submission.id}
-        RETURNING s.id
-      ), event AS (
-        INSERT INTO contributor_submission_events (submission_id, actor_type, actor, action, detail)
-        SELECT ${submission.id}, 'admin', ${input.adminEmail}, 'approved',
-               jsonb_build_object('post_id', (SELECT id FROM updated_post),
-                                  'slug', (SELECT slug FROM updated_post),
-                                  'edited_by_editor', ${edited}::boolean)
-         WHERE EXISTS (SELECT 1 FROM updated_submission)
-      )
-      SELECT id AS post_id, slug FROM updated_post
-    `) as unknown as { post_id: number; slug: string }[]
+  // Part 4.4: the write itself belongs to publishDocument, the only function
+  // allowed to touch `posts`. This keeps the review screen and the clock on the
+  // same guard, the same audit row and the same idempotency.
+  const result = await publishDocument({
+    submissionId: submission.id,
+    fromStatuses: ["submitted", "changes_requested", "unpublished", "approved"],
+    values: {
+      slugBase: submission.slug || title,
+      title,
+      excerpt,
+      content,
+      category,
+      tags,
+      author: contributorDisplayName || "OtakuNaija Staff",
+      readTime,
+      editorNote: edits.editorNote ?? submission.editor_note ?? null,
+      contentJson: submission.content_json ?? null,
+      coverAlt: submission.cover_alt ?? null,
+      coverCredit: submission.cover_credit ?? null,
+      seoTitle: submission.seo_title ?? null,
+      seoDescription: submission.seo_description ?? null,
+    },
+    actorType: "admin",
+    actorName: adminEmail,
+    resultStatus: "approved",
+    eventAction: "approved",
+    editedByEditor: Boolean(edits.title || edits.excerpt || edits.contentMd || edits.category),
+  })
 
-    const row = rows[0]
-    if (!row) return { ok: false, reason: "not_reviewable" }
-    await publishMentions(row.post_id, submission.content_json, input)
-    return { ok: true, postId: row.post_id, slug: row.slug, submissionId: submission.id }
+  if (!result.ok) {
+    return { ok: false, reason: result.reason === "slug_failed" ? "slug_failed" : "not_reviewable" }
   }
 
-  const slug = await uniquePostSlug(submission.slug || title)
-  if (!slug) return { ok: false, reason: "slug_failed" }
-
-  const rows = (await sql`
-    WITH target AS (
-      SELECT id
-        FROM contributor_submissions
-       WHERE id = ${submission.id}
-         AND contributor_id = ${submission.contributor_id}
-         AND post_id IS NULL
-         AND status IN ('submitted', 'changes_requested', 'unpublished')
-       FOR UPDATE
-    ), new_post AS (
-      INSERT INTO posts
-        (slug, title, excerpt, content, cover_image, category, author, tags,
-         featured, trending, read_time, contributor_id, submission_id, published_at)
-      SELECT ${slug}, ${title}, ${excerpt}, ${content}, ${submission.cover_image},
-             ${category}, ${author}, ${tags}, false, false, ${readTime},
-             ${submission.contributor_id}, ${submission.id}, now()
-        FROM target
-      RETURNING id, slug
-    ), updated_submission AS (
-      UPDATE contributor_submissions s
-         SET status = 'approved',
-             post_id = (SELECT id FROM new_post),
-             title = ${title},
-             excerpt = ${excerpt},
-             content_md = ${content},
-             category = ${category},
-             tags = ${tags},
-             editor_note = ${note},
-             reviewed_at = now(),
-             reviewed_by = ${input.adminEmail},
-             version = s.version + 1
-        FROM new_post
-       WHERE s.id = ${submission.id}
-      RETURNING s.id
-    ), event AS (
-      INSERT INTO contributor_submission_events (submission_id, actor_type, actor, action, detail)
-      SELECT ${submission.id}, 'admin', ${input.adminEmail}, 'approved',
-             jsonb_build_object('post_id', (SELECT id FROM new_post),
-                                'slug', (SELECT slug FROM new_post),
-                                'edited_by_editor', ${edited}::boolean)
-       WHERE EXISTS (SELECT 1 FROM updated_submission)
-    )
-    SELECT id AS post_id, slug FROM new_post
-  `) as unknown as { post_id: number; slug: string }[]
-
-  const row = rows[0]
-  if (!row) return { ok: false, reason: "not_reviewable" }
-  await publishMentions(row.post_id, submission.content_json, input)
-  return { ok: true, postId: row.post_id, slug: row.slug, submissionId: submission.id }
-}
-
-/**
- * Recomputes the mention graph for a just-published post, from the stored
- * document (never from anything the client sent), and revalidates the entity
- * pages it affects.
- */
-async function publishMentions(
-  postId: number,
-  doc: unknown,
-  input: { contributorDisplayName?: string },
-): Promise<void> {
-  void input
-  if (!doc) {
-    await syncMentions("post", postId, []).catch((error) => logOnce("mentions", error))
-    return
+  // Mentions are synced after the commit, never inside it: a slow entity lookup
+  // must not hold the row lock that the publish just took.
+  const doc = submission.content_json ?? null
+  if (doc) {
+    const check = await checkMentions(doc)
+    await syncMentions("post", result.postId, check.mentions).catch((error) => logOnce("mentions", error))
+  } else {
+    await syncMentions("post", result.postId, []).catch((error) => logOnce("mentions", error))
   }
-  const check = await checkMentions(doc)
-  await syncMentions("post", postId, check.mentions).catch((error) => logOnce("mentions", error))
-  for (const id of check.mentions.map((mention) => mention.entityId)) {
-    const entity = await getEntityById(id)
-    if (entity) for (const path of entityPaths(entity)) revalidatePath(path)
-  }
+  void dispatchPostEvent({
+    event: "post.published",
+    postId: result.postId,
+    slug: result.slug,
+    title,
+    url: `${(process.env.NEXT_PUBLIC_SITE_URL ?? "https://otakunaija.name.ng").replace(/\/$/, "")}/blog/${result.slug}`,
+    occurredAt: new Date().toISOString(),
+  })
+  return { ok: true, postId: result.postId, slug: result.slug, submissionId: submission.id }
 }
 
 export async function requestChanges(input: {
@@ -262,63 +175,64 @@ export async function rejectSubmission(input: {
 }
 
 /**
- * Unpublish a live contributor post.
+ * Unpublish a live contributor post (prompt 54 Part 4.6).
  *
- * Uses the mechanism the site already has for removing a post: the row is
- * deleted. The submission is kept (status 'unpublished') so the article can be
- * published again, and its content is untouched.
+ * This used to delete the `posts` row outright, which threw the words away and
+ * left the old URL a bare 404. It now goes through the archive store: the
+ * document is copied, the row is removed, the slug is tombstoned, and the old
+ * address answers 410 Gone. The submission keeps its status history and the
+ * contributor is notified.
  */
 export async function unpublishContributorPost(input: {
   submissionId: number
   contributorId: number
   adminEmail: string
+  reason?: string | null
 }): Promise<{ ok: boolean; slug?: string }> {
-  const rows = (await sql`
-    WITH target AS (
-      SELECT id, post_id
-        FROM contributor_submissions
-       WHERE id = ${input.submissionId}
-         AND contributor_id = ${input.contributorId}
-         AND post_id IS NOT NULL
-         AND status = 'approved'
-    ), removed AS (
-      DELETE FROM posts p
-       USING target t
-       WHERE p.id = t.post_id
-         AND p.contributor_id = ${input.contributorId}
-      RETURNING p.id, p.slug
-    ), updated AS (
-      UPDATE contributor_submissions s
-         SET status = 'unpublished',
+  const target = (await sql`
+    SELECT post_id FROM contributor_submissions
+     WHERE id = ${input.submissionId}::int
+       AND contributor_id = ${input.contributorId}::int
+       AND post_id IS NOT NULL
+       AND status IN ('approved', 'published')
+     LIMIT 1
+  `) as unknown as { post_id: number }[]
+
+  const postId = target[0] ? Number(target[0].post_id) : null
+  if (!postId) return { ok: false }
+
+  const archived = await archivePost({
+    postId,
+    reason: input.reason ?? "Unpublished by an editor.",
+    archivedBy: input.adminEmail,
+  })
+  if (!archived.ok) return { ok: false }
+
+  await sql`
+    WITH updated AS (
+      UPDATE contributor_submissions
+         SET status = 'archived',
              post_id = NULL,
              reviewed_at = now(),
              reviewed_by = ${input.adminEmail}
-        FROM removed
-       WHERE s.id = ${input.submissionId}
-      RETURNING s.id
+       WHERE id = ${input.submissionId}::int
+         AND contributor_id = ${input.contributorId}::int
+      RETURNING id
     ), event AS (
       INSERT INTO contributor_submission_events (submission_id, actor_type, actor, action, detail)
-      SELECT ${input.submissionId}, 'admin', ${input.adminEmail}, 'unpublished',
-             jsonb_build_object('post_id', (SELECT id FROM removed), 'slug', (SELECT slug FROM removed))
-       WHERE EXISTS (SELECT 1 FROM updated)
+      SELECT id, 'admin', ${input.adminEmail}, 'archived',
+             jsonb_build_object('slug', ${archived.slug}::text)
+        FROM updated
     )
-    SELECT slug, id FROM removed
-  `) as unknown as { slug: string; id: number }[]
+    SELECT id FROM updated
+  `
 
-  if (rows.length === 0) return { ok: false }
+  await notifyContributor({
+    contributorId: input.contributorId,
+    kind: "published",
+    title: "Your article was taken down",
+    body: `An editor archived "${archived.slug}". The old address now answers 410 Gone. You can propose an edit if it should come back.`,
+  }).catch((error) => logOnce("unpublish-notify", error))
 
-  // The post row is gone, so its mentions must go too: entity pages and the
-  // related module read entity_mentions, and a stale row would keep listing an
-  // article that no longer exists.
-  const postId = Number(rows[0].id)
-  const affected = await sql`
-    SELECT DISTINCT entity_id FROM entity_mentions WHERE source_type = 'post' AND source_id = ${postId}
-  ` as unknown as { entity_id: number }[]
-  await syncMentions("post", postId, []).catch((error) => logOnce("mentions", error))
-  for (const row of affected) {
-    const entity = await getEntityById(Number(row.entity_id))
-    if (entity) for (const path of entityPaths(entity)) revalidatePath(path)
-  }
-
-  return { ok: true, slug: rows[0].slug }
+  return { ok: true, slug: archived.slug }
 }

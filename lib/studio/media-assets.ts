@@ -289,3 +289,43 @@ export async function getMediaAsset(id: number): Promise<MediaAssetRow | null> {
     throw error
   }
 }
+
+/**
+ * The library row for a URL (prompt 54 Part 2: "a blur placeholder from
+ * media_assets").
+ *
+ * The reader needs the cover's real alt text, credit and intrinsic size. The
+ * library already holds all three, keyed by the URL the article stores. Feature
+ * detected like the rest of this module: no table means no row, and the reader
+ * falls back to the title and no placeholder rather than failing.
+ */
+export async function mediaAssetForUrl(url: string): Promise<MediaAssetRow | null> {
+  const clean = (url ?? "").trim()
+  if (!clean) return null
+  try {
+    const rows = (await sql`
+      SELECT id, public_id, url, kind, format, width, height, bytes, alt, credit,
+             contributor_id, admin_email, created_at
+        FROM studio_media_assets
+       WHERE url = ${clean}
+       ORDER BY id DESC
+       LIMIT 1
+    `) as Record<string, unknown>[]
+    return rows[0] ? toRow(rows[0]) : null
+  } catch (error) {
+    if (isMissingTable(error)) return null
+    return null
+  }
+}
+
+/**
+ * A blur placeholder for a Cloudinary URL.
+ *
+ * 24px wide, heavily blurred, quality 1, auto format: a few hundred bytes that
+ * Next inlines as the placeholder. Anything that is not a Cloudinary upload URL
+ * returns null, and the image simply has no placeholder (no invented data).
+ */
+export function cloudinaryBlurUrl(url: string): string | null {
+  if (!url || !url.includes("res.cloudinary.com") || !url.includes("/upload/")) return null
+  return url.replace("/upload/", "/upload/w_24,e_blur:1200,q_1,f_auto/")
+}

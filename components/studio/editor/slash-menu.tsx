@@ -31,6 +31,8 @@ import {
   Quote,
   Sparkles,
   Table2,
+  SlidersHorizontal,
+  Languages,
   Video,
   type LucideIcon,
 } from "lucide-react"
@@ -54,6 +56,8 @@ const ICONS: Record<string, LucideIcon> = {
   code: Code2,
   clock: Clock,
   columns: Columns2,
+  sliders: SlidersHorizontal,
+  languages: Languages,
   at: AtSign,
 }
 

@@ -22,6 +22,13 @@ export async function GET() {
       <guid isPermaLink="true">${BASE}/blog/${post.slug}</guid>
       <description><![CDATA[${post.excerpt}]]></description>
       <pubDate>${new Date(post.published_at).toUTCString()}</pubDate>
+      ${/* Part 3.2: atom:updated carries a correction; pubDate stays the original
+           publication, so a correction never re-publishes an old item as new. */ ""}
+      ${
+        post.last_modified_at && new Date(post.last_modified_at) > new Date(post.published_at)
+          ? `<atom:updated>${new Date(post.last_modified_at).toISOString()}</atom:updated>`
+          : ""
+      }
       <category>${post.category}</category>
     </item>`
     )

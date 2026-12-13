@@ -80,14 +80,17 @@ export async function createBroadcast(input: {
   level: BroadcastLevel
   createdBy: string
   expiresAt: Date | null
+  /** "dashboard" (the default, as before) or "dashboard_email" (prompt 54). */
+  delivery?: "dashboard" | "dashboard_email"
 }): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
   const title = input.title.trim()
   if (title.length === 0 || title.length > 120) return { ok: false, error: "A title of 1 to 120 characters is required." }
   if (input.bodyMd.length > 4000) return { ok: false, error: "That note is too long. Keep it under 4000 characters." }
   try {
     const rows = (await sql`
-      INSERT INTO contributor_broadcasts (title, body_md, level, created_by, expires_at)
-      VALUES (${title}, ${input.bodyMd}, ${input.level}, ${input.createdBy.slice(0, 200)}, ${input.expiresAt})
+      INSERT INTO contributor_broadcasts (title, body_md, level, created_by, expires_at, email_delivery)
+      VALUES (${title}, ${input.bodyMd}, ${input.level}, ${input.createdBy.slice(0, 200)},
+              ${input.expiresAt}, ${input.delivery ?? "dashboard"}::text)
       RETURNING id
     `) as { id: number }[]
     return { ok: true, id: Number(rows[0].id) }

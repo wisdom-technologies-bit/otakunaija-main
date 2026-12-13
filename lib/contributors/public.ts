@@ -39,7 +39,10 @@ export async function listAuthorsWithPosts(): Promise<{ slug: string }[]> {
     SELECT c.slug
       FROM contributors c
      WHERE c.status = 'active'
-       AND EXISTS (SELECT 1 FROM posts p WHERE p.contributor_id = c.id)
+       AND EXISTS (SELECT 1 FROM posts p
+                 WHERE p.contributor_id = c.id
+                   AND p.published_at <= NOW()
+                   AND p.archived_at IS NULL)
      ORDER BY c.slug
   `) as unknown as { slug: string }[]
   return rows

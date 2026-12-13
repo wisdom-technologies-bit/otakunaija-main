@@ -13,8 +13,10 @@
  * from data alone.
  */
 
+import { useState } from "react"
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react"
 import { Plus, Trash2 } from "lucide-react"
+import { LibraryPicker } from "@/components/studio/media/library-picker"
 
 type InfoboxRow = { label: string; value: string }
 type TimelineItem = { date: string; label: string; detail: string }
@@ -221,6 +223,115 @@ export function ComparisonView({ node, updateAttributes }: NodeViewProps) {
           label="Add row"
         />
       </Shell>
+    </NodeViewWrapper>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// The before/after slider (prompt 54 Part 2.4)
+// ---------------------------------------------------------------------------
+
+type CompareSide = "before" | "after"
+
+/**
+ * Two pictures, two labels, two credits.
+ *
+ * The pictures come from the media library through the same picker the image
+ * block uses, so a writer cannot paste a hotlinked frame into a comparison. Alt
+ * text and credit are required for BOTH sides by the server, and the fields are
+ * labelled per side so a screen reader user knows which one they are editing.
+ */
+export function ImageCompareView({ node, updateAttributes }: NodeViewProps) {
+  const [picking, setPicking] = useState<CompareSide | null>(null)
+
+  const side = (which: CompareSide) => ({
+    src: String(node.attrs[`${which}Src`] ?? ""),
+    alt: String(node.attrs[`${which}Alt`] ?? ""),
+    credit: String(node.attrs[`${which}Credit`] ?? ""),
+    label: String(node.attrs[`${which}Label`] ?? (which === "before" ? "Before" : "After")),
+  })
+
+  const setSide = (which: CompareSide, patch: Record<string, string>) => {
+    const next: Record<string, string> = {}
+    for (const [key, value] of Object.entries(patch)) {
+      next[`${which}${key[0].toUpperCase()}${key.slice(1)}`] = value
+    }
+    updateAttributes(next)
+  }
+
+  return (
+    <NodeViewWrapper>
+      <div className="my-4 rounded-xl border border-dashed border-border bg-muted/30 p-3">
+        <input
+          value={String(node.attrs.title ?? "")}
+          onChange={(event) => updateAttributes({ title: event.target.value })}
+          placeholder="Comparison title (optional)"
+          aria-label="Comparison title"
+          className={inputClass}
+        />
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          {(["before", "after"] as CompareSide[]).map((which) => {
+            const value = side(which)
+            return (
+              <div key={which} className="rounded-lg border border-border bg-background p-2">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={value.label}
+                    onChange={(event) => setSide(which, { label: event.target.value })}
+                    placeholder={which === "before" ? "TV" : "Blu-ray"}
+                    aria-label={`${which} label`}
+                    className={`${inputClass} w-24`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPicking(which)}
+                    className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-muted"
+                  >
+                    {value.src ? "Change picture" : "Choose picture"}
+                  </button>
+                </div>
+                {value.src ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={value.src} alt="" className="mt-2 h-20 w-full rounded object-cover" />
+                ) : (
+                  <p className="mt-2 text-xs text-muted-foreground">No picture yet.</p>
+                )}
+                <input
+                  value={value.alt}
+                  onChange={(event) => setSide(which, { alt: event.target.value })}
+                  placeholder="Alt text (required)"
+                  aria-label={`${which} alt text`}
+                  className={`${inputClass} mt-2`}
+                />
+                <input
+                  value={value.credit}
+                  onChange={(event) => setSide(which, { credit: event.target.value })}
+                  placeholder="Credit (required)"
+                  aria-label={`${which} credit`}
+                  className={`${inputClass} mt-1.5`}
+                />
+              </div>
+            )
+          })}
+        </div>
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          The reader drags the divider, or focuses it and uses the arrow keys.
+        </p>
+      </div>
+
+      <LibraryPicker
+        open={picking !== null}
+        onClose={() => setPicking(null)}
+        onPick={(asset) => {
+          if (!picking) return
+          const patch: Record<string, string> = { src: asset.url }
+          if (asset.alt) patch.alt = asset.alt
+          if (asset.credit) patch.credit = asset.credit
+          if (asset.width) updateAttributes({ width: asset.width, height: asset.height ?? 675 })
+          setSide(picking, patch)
+          setPicking(null)
+        }}
+      />
     </NodeViewWrapper>
   )
 }

@@ -22,6 +22,24 @@ import MarkdownIt from "markdown-it"
 import { MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown"
 import type { Node as PMNode } from "@tiptap/pm/model"
 import { studioSchema, type StudioDoc } from "./schema"
+import { convertTopicLinksInDoc, normaliseTopicHref, TOPIC_LINK_BASE } from "./topic-links"
+
+/**
+ * Extra information the projection can carry.
+ *
+ * `entities` is the resolved map for the mentions in THIS document (id -> type
+ * and slug). With it, a mention projects as an absolute link to its topic page,
+ * which is what RSS and the newsletter need; without it the label is written as
+ * text, which is what search wants and what the stored `posts.content` keeps.
+ */
+export type MarkdownProjectionOptions = {
+  entities?: Record<number, { type: string; slug: string; name?: string }>
+}
+
+/** markdown -> JSON options: which topic links can be turned back into mentions. */
+export type MarkdownImportOptions = {
+  topicLinks?: Map<string, { entityId: number; label: string }>
+}
 
 type State = Parameters<typeof defaultMarkdownSerializer.nodes.paragraph>[0]
 type Ser = (state: State, node: PMNode, parent: PMNode, index: number) => void
@@ -216,7 +234,42 @@ const nodes: Record<string, Ser> = {
    * time an entity is renamed. The label is the whole point of storing one.
    */
   entityMention(state, node) {
-    state.write(String(node.attrs.label ?? ""))
+    const label = String(node.attrs.label ?? "")
+    const options = (state as unknown as { options?: MarkdownProjectionOptions }).options
+    const target = options?.entities?.[Number(node.attrs?.entityId ?? 0)]
+    if (!target) {
+      // No map: the label is the whole point of storing an id. See the note above.
+      state.write(label)
+      return
+    }
+    const href = `${TOPIC_LINK_BASE}/topics/${target.type}/${target.slug}`
+    state.write(`[${label.replace(/\]/g, "\\]")}](${href})`)
+  },
+
+  /**
+   * A before/after slider has no markdown equivalent. It projects as the two
+   * pictures with their labels and credits, so a feed reader sees both frames
+   * and the attribution even though the divider is gone.
+   */
+  imageCompare(state, node) {
+    const title = String(node.attrs.title ?? "")
+    if (title) {
+      state.write(`**${title}**`)
+      state.closeBlock(node)
+    }
+    for (const which of ["before", "after"] as const) {
+      const src = String(node.attrs[`${which}Src`] ?? "")
+      if (!src) continue
+      const label = String(node.attrs[`${which}Label`] ?? (which === "before" ? "Before" : "After"))
+      const alt = String(node.attrs[`${which}Alt`] ?? "")
+      state.write(`![${label}: ${alt}](${src})`)
+      state.closeBlock(node)
+      const credit = String(node.attrs[`${which}Credit`] ?? "")
+      if (credit) {
+        state.write(`*${label}: ${credit}*`)
+        state.closeBlock(node)
+      }
+    }
   },
 
   citationsList(state, node) {
@@ -242,15 +295,59 @@ const marks = {
     mixable: true,
     expelEnclosingWhitespace: true,
   },
+  // `ruby` has no mark spec on purpose: prosemirror-markdown marks only carry a
+  // static open/close string, and a reading is per-word. `flattenRuby` below
+  // writes "base (reading)" into the text before serialisation instead, which
+  // is the projection the brief asks for. The reverse direction is lossy (the
+  // parser cannot tell which half is the annotation) and documented in
+  // docs/studio/REPORT-54.md.
 }
 
 export const studioMarkdownSerializer = new MarkdownSerializer(nodes, marks)
 
+type JsonNodeLike = {
+  type?: string
+  attrs?: Record<string, unknown>
+  content?: JsonNodeLike[]
+  marks?: { type?: string; attrs?: Record<string, unknown> }[]
+  text?: string
+}
+
+/**
+ * Rewrites every ruby-marked text run as "base (reading)".
+ *
+ * Done on the JSON, not through a mark serializer, because a mark can only carry
+ * one static string and the reading differs per word. The result is plain text,
+ * so search, RSS and the newsletter all show the reading next to the word
+ * instead of dropping it.
+ */
+export function flattenRuby<T>(input: T): T {
+  const walk = (node: JsonNodeLike): JsonNodeLike => {
+    const out: JsonNodeLike = { ...node }
+    if (Array.isArray(node.content)) out.content = node.content.map(walk)
+    if (Array.isArray(node.marks)) {
+      const ruby = node.marks.find((mark) => mark.type === "ruby")
+      if (ruby) {
+        const reading = String(ruby.attrs?.reading ?? "").trim()
+        if (reading) out.text = `${node.text ?? ""} (${reading})`
+        const rest = node.marks.filter((mark) => mark.type !== "ruby")
+        if (rest.length > 0) out.marks = rest
+        else delete out.marks
+      }
+    }
+    return out
+  }
+  return walk(input as unknown as JsonNodeLike) as unknown as T
+}
+
 /** Canonical JSON -> derived markdown. */
-export function docToMarkdown(doc: StudioDoc | null | undefined): string {
+export function docToMarkdown(
+  doc: StudioDoc | null | undefined,
+  options: MarkdownProjectionOptions = {},
+): string {
   if (!doc) return ""
-  const node = studioSchema.nodeFromJSON(doc)
-  return studioMarkdownSerializer.serialize(node, { tightLists: true }).trim() + "\n"
+  const node = studioSchema.nodeFromJSON(flattenRuby(doc))
+  return studioMarkdownSerializer.serialize(node, { tightLists: true, ...options }).trim() + "\n"
 }
 
 // ---------------------------------------------------------------------------
@@ -460,14 +557,23 @@ function parseBlocks(cursor: Cursor, stop: string | null): JsonNode[] {
 }
 
 /** Markdown -> JSON. Never produces a node outside the schema. */
-export function markdownToDoc(markdown: string): StudioDoc {
+export function markdownToDoc(markdown: string, options: MarkdownImportOptions = {}): StudioDoc {
   const cursor: Cursor = { tokens: md.parse(markdown ?? "", {}), i: 0 }
   const content = parseBlocks(cursor, null)
-  return {
+  const doc = {
     type: "doc",
     content: content.length > 0 ? content : [{ type: "paragraph" }],
-  } as StudioDoc
+  }
+  // A topic link that resolves is put back as the mention node the editor
+  // inserted, so a markdown round trip keeps the link in the common case.
+  const converted = options.topicLinks
+    ? (convertTopicLinksInDoc(doc, options.topicLinks) as typeof doc)
+    : doc
+  return converted as unknown as StudioDoc
 }
+
+/** Normalises a topic link for the import map; re-exported for callers. */
+export { normaliseTopicHref }
 
 /**
  * Round-trip safety check used by the backfill path: convert markdown to JSON and

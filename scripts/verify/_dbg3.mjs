@@ -1,0 +1,25 @@
+import { chromium } from "playwright"
+const b = await chromium.launch({ executablePath: "/usr/bin/google-chrome" })
+const c = await b.newContext({ viewport: { width: 1440, height: 900 } })
+const p = await c.newPage()
+p.on("console", (m) => console.log("CONSOLE", m.type(), m.text().slice(0, 200)))
+p.on("pageerror", (e) => console.log("PAGEERROR", e.message))
+await p.goto("http://127.0.0.1:3000/blog/reader54-json-check", { waitUntil: "networkidle" })
+const r = await p.evaluate(() => {
+  const p1 = document.querySelector("[data-studio-article] p")
+  const range = document.createRange()
+  range.selectNodeContents(p1)
+  const sel = window.getSelection()
+  sel.removeAllRanges()
+  sel.addRange(range)
+  document.dispatchEvent(new Event("selectionchange"))
+  return sel.toString().length
+})
+console.log("selected chars:", r)
+await p.waitForTimeout(600)
+const found = await p.evaluate(() => {
+  const buttons = Array.from(document.querySelectorAll("button"))
+  return buttons.map((b) => b.textContent?.trim()).filter(Boolean).slice(-8)
+})
+console.log("buttons:", JSON.stringify(found))
+await b.close()

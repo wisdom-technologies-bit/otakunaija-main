@@ -31,6 +31,9 @@ export type BlockAction =
   | { type: "infobox" }
   | { type: "timeline" }
   | { type: "comparison" }
+  | { type: "imageCompare" }
+  | { type: "sortableTable" }
+  | { type: "ruby" }
   | { type: "paragraph" }
 
 export type BlockDefinition = {
@@ -259,6 +262,39 @@ export const BLOCKS: BlockDefinition[] = [
     stage: 3,
     available: true,
     action: { type: "comparison" },
+  },
+  {
+    id: "image-compare",
+    label: "Before/after slider",
+    description: "Two pictures with a divider the reader drags",
+    keywords: ["compare", "slider", "before", "after", "blu-ray", "dvd", "remaster"],
+    group: "media",
+    icon: "sliders",
+    stage: 3,
+    available: true,
+    action: { type: "imageCompare" },
+  },
+  {
+    id: "table-sortable",
+    label: "Sortable table",
+    description: "A table the reader can sort by any column",
+    keywords: ["sort", "sortable", "table", "filter", "rank", "ratings"],
+    group: "advanced",
+    icon: "table",
+    stage: 3,
+    available: true,
+    action: { type: "sortableTable" },
+  },
+  {
+    id: "ruby",
+    label: "Reading (ruby)",
+    description: "Small characters above the text, for Japanese readings",
+    keywords: ["ruby", "furigana", "reading", "japanese", "kana", "pronunciation"],
+    group: "text",
+    icon: "languages",
+    stage: 3,
+    available: true,
+    action: { type: "ruby" },
   },
   {
     id: "entity-mention",

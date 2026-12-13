@@ -17,6 +17,9 @@ export type Post = {
   excerpt: string
   content: string
   cover_image: string | null
+  /** The cover's own alt text and credit (reader-54). Null keeps the old look. */
+  cover_alt?: string | null
+  cover_credit?: string | null
   category: string
   author: string
   tags: string[] | null
@@ -34,6 +37,26 @@ export type Post = {
   /** Set on posts published through the contributor program. */
   contributor_id?: number | null
   submission_id?: number | null
+  /** Reader overrides (reader-54). Null keeps today's title/excerpt behaviour. */
+  seo_title?: string | null
+  seo_description?: string | null
+  /** Set only by substantive edits and corrections, never by a view count. */
+  last_modified_at?: string | null
+  /** While set and in the future, the article carries a "Breaking" badge. */
+  breaking_until?: string | null
+}
+
+/**
+ * Is the "Breaking" badge still live? (prompt 54 Part 4.5)
+ *
+ * `breaking_until` is set to six hours after a breaking publish, so the badge
+ * expires on its own with no cron job to forget. A missing or unparseable value
+ * is not breaking.
+ */
+export function isBreaking(until: string | null | undefined, now: number = Date.now()): boolean {
+  if (!until) return false
+  const at = new Date(until).getTime()
+  return Number.isFinite(at) && at > now
 }
 
 export const CATEGORIES = ["Shonen", "Romance", "Action", "Guides"] as const

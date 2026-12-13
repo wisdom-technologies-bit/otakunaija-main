@@ -67,3 +67,17 @@ server in `app/actions/studio-editor.ts`.
 `tests/studio-parity.test.ts` renders the capability table and asserts that the
 two roles differ ONLY in the documented flags, and that the editor source has no
 `classic` link left. See REPORT-53 for the run.
+
+## Prompt 54 additions
+
+| Capability | Admin | Contributor | Where |
+| --- | --- | --- | --- |
+| Corrections and update log | append, edit within ten minutes | reads the log on the article | `app/(admin)/admin/updates/page.tsx`, `components/blog/post-updates.tsx` |
+| Error reports | queue, filter, mark accepted/rejected/duplicate | none | `app/(admin)/admin/reports/page.tsx` |
+| Report an error | n/a | n/a (reader-facing) | `components/blog/report-error.tsx` |
+| Handbook | edit, publish, read feedback | reads it at `/contributor/help` | `app/(admin)/admin/studio/handbook/page.tsx` |
+| Inline review comments | comment, reply, resolve | read, reply | `components/admin/review-comments.tsx` |
+| Broadcast email | choose dashboard only or dashboard + email | receives it | `app/(admin)/admin/studio/broadcasts/page.tsx` |
+| Workflow transitions | all legal moves for the current state | submit, withdraw, reply to a change request | `components/admin/workflow-panel.tsx` |
+| SEO title and description | edit, live slug check | edit, see the share preview | `app/(admin)/admin/submissions/[id]/page.tsx` |
+| Preview modes | desktop/mobile, light/dark | none | `components/studio/preview-frame.tsx` |

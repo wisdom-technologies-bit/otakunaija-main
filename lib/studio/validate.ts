@@ -93,6 +93,7 @@ const ATTR_ALLOWLIST: Record<string, string[]> = {
     "assetId",
     "focalX",
     "focalY",
+    "float",
   ],
   callout: ["kind"],
   spoilerBlock: ["label"],
@@ -103,9 +104,22 @@ const ATTR_ALLOWLIST: Record<string, string[]> = {
   infobox: ["title", "entityId", "rows"],
   timeline: ["title", "items"],
   comparison: ["title", "columns", "rows"],
+  imageCompare: [
+    "title",
+    "beforeSrc",
+    "beforeAlt",
+    "beforeCredit",
+    "beforeLabel",
+    "afterSrc",
+    "afterAlt",
+    "afterCredit",
+    "afterLabel",
+    "width",
+    "height",
+  ],
   codeBlock: ["language"],
   orderedList: ["start", "type"],
-  table: [],
+  table: ["sortable"],
   tableRow: [],
   // `align` is emitted by the Table extension itself (default null). The
   // renderer ignores it, but rejecting it would reject every document the
@@ -116,6 +130,13 @@ const ATTR_ALLOWLIST: Record<string, string[]> = {
 
 /** Attributes a link mark may carry. `title` is TipTap's own, often null. */
 export const LINK_ATTRS = ["href", "target", "rel", "class", "title"] as const
+
+/** Attributes a mark may carry, by mark name. Anything else is rejected. */
+export const MARK_ATTR_ALLOWLIST: Record<string, string[]> = {
+  link: [...LINK_ATTRS],
+  // Prompt 54 Part 2.4: the reading that goes in <rt>. Text only.
+  ruby: ["reading"],
+}
 
 const NODE_LABELS: Record<string, string> = {
   paragraph: "Paragraph",
@@ -129,6 +150,7 @@ const NODE_LABELS: Record<string, string> = {
   infobox: "Fact box",
   timeline: "Timeline",
   comparison: "Comparison table",
+  imageCompare: "Before/after slider",
   entityMention: "Mention",
   codeBlock: "Code block",
   bulletList: "Bullet list",
@@ -241,6 +263,10 @@ export function validateStudioDoc(input: unknown): ValidationResult {
     }
 
     if (type === "image") {
+      const float = attrs?.float
+      if (float !== undefined && float !== "right") {
+        fail(`${label}: an image can float right or not at all.`, "image_float", path, here)
+      }
       images += 1
       if (images > LIMITS.maxImages) fail("There are too many images in this article.", "too_many_images", path, here)
       const src = typeof attrs?.src === "string" ? attrs.src : ""
@@ -251,6 +277,50 @@ export function validateStudioDoc(input: unknown): ValidationResult {
           path,
           here,
         )
+      }
+    }
+
+    if (type === "imageCompare") {
+      // Part 2.4. Both frames need a picture, both need alt text and both need a
+      // credit: a comparison of two copyrighted frames without attribution is
+      // exactly what this block would be used for.
+      const frames = [
+        { src: attrs?.beforeSrc, alt: attrs?.beforeAlt, credit: attrs?.beforeCredit, side: "before" },
+        { src: attrs?.afterSrc, alt: attrs?.afterAlt, credit: attrs?.afterCredit, side: "after" },
+      ]
+      for (const frame of frames) {
+        const src = typeof frame.src === "string" ? frame.src : ""
+        if (!isAllowedImageSrc(src)) {
+          fail(
+            `The ${frame.side} picture is not hosted on OtakuNaija. Pick it from the media library.`,
+            "image_compare_host",
+            path,
+            here,
+          )
+        }
+        const alt = typeof frame.alt === "string" ? frame.alt.trim() : ""
+        if (alt.length === 0 || alt.length > 200) {
+          fail(`The ${frame.side} picture needs alt text (up to 200 characters).`, "image_compare_alt", path, here)
+        }
+        const credit = typeof frame.credit === "string" ? frame.credit.trim() : ""
+        if (credit.length === 0 || credit.length > 200) {
+          fail(`The ${frame.side} picture needs a credit (up to 200 characters).`, "image_compare_credit", path, here)
+        }
+      }
+      const title = typeof attrs?.title === "string" ? attrs.title : ""
+      if (title.length > 80) fail(`${label} needs a shorter title.`, "image_compare_title", path, here)
+      for (const key of ["beforeLabel", "afterLabel"] as const) {
+        const value = attrs?.[key]
+        if (value !== undefined && (typeof value !== "string" || value.length > 24)) {
+          fail(`${label} has a label that is too long.`, "image_compare_label", path, here)
+        }
+      }
+    }
+
+    if (type === "table") {
+      const sortable = attrs?.sortable
+      if (sortable !== undefined && typeof sortable !== "boolean") {
+        fail(`${label} has a sortable setting that could not be read.`, "table_sortable", path, here)
       }
     }
 
@@ -422,6 +492,21 @@ export function validateStudioDoc(input: unknown): ValidationResult {
         if (!studioSchema.marks[mark.type]) {
           fail(`${label} uses a kind of formatting this editor does not support.`, "unknown_mark", path, here)
           continue
+        }
+        const markAllowed = MARK_ATTR_ALLOWLIST[mark.type]
+        if (markAllowed) {
+          const markAttrs = isPlainObject(mark.attrs) ? mark.attrs : {}
+          for (const key of Object.keys(markAttrs)) {
+            if (!markAllowed.includes(key)) {
+              fail(`${label}: "${mark.type}" has an unsupported setting "${key}".`, "mark_attribute", path, here)
+            }
+          }
+        }
+        if (mark.type === "ruby") {
+          const reading = isPlainObject(mark.attrs) ? mark.attrs.reading : undefined
+          if (typeof reading !== "string" || reading.trim().length === 0 || reading.length > 60) {
+            fail(`${label}: a reading needs the characters that go above the text (up to 60).`, "ruby_reading", path, here)
+          }
         }
         if (mark.type === "link") {
           const markAttrs = isPlainObject(mark.attrs) ? mark.attrs : {}

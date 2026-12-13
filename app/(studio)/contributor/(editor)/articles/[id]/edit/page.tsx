@@ -9,6 +9,8 @@ import type { StudioDoc } from "@/lib/studio/schema"
 import { ContributorEditor } from "@/components/studio/editor/contributor-editor"
 import { listTagSuggestions } from "@/lib/studio/queries"
 import { ClassicContributorEditor } from "@/components/studio/editor/classic-contributor-editor"
+import { CommentsPanel } from "@/components/studio/review/comments-panel"
+import { listComments } from "@/lib/contributors/comments"
 
 export const metadata: Metadata = {
   title: "Edit article",
@@ -75,16 +77,43 @@ export default async function EditArticlePage({
 
   const tagSuggestions = await listTagSuggestions()
 
+  // Inline review comments (prompt 54, Part 1.2). The query filters by the
+  // signed-in contributor, so this list can only ever be their own thread.
+  const comments = await listComments(submission.id, {
+    role: "contributor",
+    contributorId: contributor.id,
+    displayName: contributor.display_name,
+  })
+
   return (
-    <ContributorEditor
-      id={submission.id}
-      doc={doc}
-      meta={meta}
-      tagSuggestions={tagSuggestions}
-      categories={[...BLOG_CATEGORIES]}
-      readOnly={readOnly}
-      contributorId={contributor.id}
-      version={submission.version}
-    />
+    <div className="space-y-4">
+      <ContributorEditor
+        id={submission.id}
+        doc={doc}
+        meta={meta}
+        tagSuggestions={tagSuggestions}
+        categories={[...BLOG_CATEGORIES]}
+        readOnly={readOnly}
+        contributorId={contributor.id}
+        version={submission.version}
+      />
+      {comments.length > 0 ? (
+        <CommentsPanel
+          submissionId={submission.id}
+          role="contributor"
+          rootSelector=".studio-prose"
+          comments={comments.map((comment) => ({
+            id: comment.id,
+            anchor: { quote: comment.anchor.quote },
+            authorType: comment.authorType,
+            authorName: comment.authorName,
+            body: comment.body,
+            parentId: comment.parentId,
+            resolvedAt: comment.resolvedAt ? comment.resolvedAt.toISOString() : null,
+            createdAt: comment.createdAt.toISOString(),
+          }))}
+        />
+      ) : null}
+    </div>
   )
 }

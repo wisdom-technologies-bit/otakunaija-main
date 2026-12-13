@@ -69,6 +69,7 @@ export type StudioConflictCopy = {
     tags: string[]
     coverImage: string
     coverCredit: string
+    coverAlt: string
     sources: { url: string; label: string }[]
     readTime: number | null
   }
@@ -128,6 +129,7 @@ export async function saveStudioDraftAction(
       tags: prepared.meta.tags,
       coverImage: prepared.meta.coverImage,
       coverCredit: prepared.meta.coverCredit,
+      coverAlt: prepared.meta.coverAlt,
       contentMd: prepared.markdown,
       contentJson: prepared.doc,
       sources: prepared.meta.sources,
@@ -179,6 +181,7 @@ function conflictCopy(row: SubmissionRow): StudioConflictCopy {
       tags: row.tags ?? [],
       coverImage: row.cover_image ?? "",
       coverCredit: row.cover_credit ?? "",
+      coverAlt: row.cover_alt ?? "",
       sources: row.sources ?? [],
       readTime: row.read_time_override ?? null,
     },
@@ -233,6 +236,7 @@ export async function submitStudioForReviewAction(id: number, payload: Payload):
     tags: prepared.meta.tags,
     coverImage: prepared.meta.coverImage,
     coverCredit: prepared.meta.coverCredit,
+    coverAlt: prepared.meta.coverAlt,
     contentMd: prepared.markdown,
     contentJson: prepared.doc,
     sources: prepared.meta.sources,
@@ -350,6 +354,7 @@ export async function saveAdminStudioDocAction(
             tags: current.tags ?? [],
             coverImage: current.cover_image ?? "",
             coverCredit: "",
+            coverAlt: "",
             sources: [],
             readTime: current.read_time ?? null,
           },
@@ -380,6 +385,13 @@ export async function saveAdminStudioDocAction(
 
   revalidatePath("/admin/posts")
   revalidatePath(`/admin/posts/${postId}/edit`)
+  // Prompt 54 Part 2.1: the reader page is ISR now, so an edit to a post that is
+  // already live has to drop its cached copy or the correction waits for the
+  // 300s safety net. A draft has no public URL and skips this.
+  if (saved.slug && saved.published_at) {
+    revalidatePath(`/blog/${saved.slug}`)
+    revalidatePath("/blog")
+  }
   return {
     ok: true,
     message: "Saved",

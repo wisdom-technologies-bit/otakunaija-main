@@ -342,3 +342,242 @@ details[data-spoiler] details[data-spoiler] > summary {
   font-weight: 500;
   font-size: 0.8125rem;
 }
+
+/* Inline review comments (prompt 54, Part 1.2).
+   Painted through the CSS Custom Highlight API so the document stays React's:
+   nothing is wrapped, moved or re-created in the DOM. */
+::highlight(review-comment) {
+  background-color: color-mix(in oklab, var(--primary, #f59e0b) 30%, transparent);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 2px;
+}
+
+/* Reader preferences (prompt 54, Part 2.5).
+   ReaderTools sets data-reader-scale / data-reader-width / data-reader-theme on
+   <html>, and an inline script in the article's head applies the saved values
+   BEFORE paint so there is no reflow. Only the article body moves: the chrome
+   keeps its size and the page keeps its shape at every setting. */
+[data-studio-article],
+[data-legacy-article] {
+  --reader-scale: 1;
+  --reader-measure: 68ch;
+}
+
+html[data-reader-scale="s"] [data-studio-article],
+html[data-reader-scale="s"] [data-legacy-article] {
+  --reader-scale: 0.9375;
+}
+
+html[data-reader-scale="l"] [data-studio-article],
+html[data-reader-scale="l"] [data-legacy-article] {
+  --reader-scale: 1.125;
+}
+
+html[data-reader-scale="xl"] [data-studio-article],
+html[data-reader-scale="xl"] [data-legacy-article] {
+  --reader-scale: 1.25;
+}
+
+html[data-reader-width="compact"] [data-studio-article],
+html[data-reader-width="compact"] [data-legacy-article] {
+  --reader-measure: 56ch;
+}
+
+html[data-reader-width="wide"] [data-studio-article],
+html[data-reader-width="wide"] [data-legacy-article] {
+  --reader-measure: 78ch;
+}
+
+/* The measure and the size apply to the body copy, not to the figures, tables
+   or embeds, which stay full width. */
+[data-studio-article] > p,
+[data-studio-article] > ul,
+[data-studio-article] > ol,
+[data-studio-article] > blockquote,
+[data-legacy-article] > p,
+[data-legacy-article] > ul,
+[data-legacy-article] > ol,
+[data-legacy-article] > blockquote {
+  font-size: calc(1em * var(--reader-scale));
+  max-width: var(--reader-measure);
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+
+/* Sepia is a READING theme for the article body only: the site's own theme is
+   untouched around it, so the header and the rail still match the reader's
+   dark or light choice. */
+html[data-reader-theme="sepia"] [data-studio-article],
+html[data-reader-theme="sepia"] [data-legacy-article] {
+  background-color: #f6efe3;
+  color: #2b2118;
+  border-radius: 0.75rem;
+  padding: 1.25rem 1.25rem 1.5rem;
+}
+
+html[data-reader-theme="sepia"] [data-studio-article] a,
+html[data-reader-theme="sepia"] [data-legacy-article] a {
+  color: #8a4b16;
+}
+
+html[data-reader-theme="sepia"] [data-studio-article] blockquote,
+html[data-reader-theme="sepia"] [data-legacy-article] blockquote {
+  border-color: #d8c7a9;
+  color: #4a3a29;
+}
+
+/* Typography (prompt 54, Part 2: "body measure 60-72ch, line-height 1.65-1.75,
+   tabular numerals for dates/numbers, text-wrap pretty/balance, hyphens off"). */
+[data-studio-article],
+[data-legacy-article] {
+  hyphens: manual;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-studio-article] h2,
+[data-studio-article] h3,
+[data-legacy-article] h2,
+[data-legacy-article] h3 {
+  text-wrap: balance;
+}
+
+[data-studio-article] table,
+[data-legacy-article] table,
+[data-studio-article] time,
+[data-legacy-article] time {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Off-screen sections skip layout and paint until they are near the viewport
+   (prompt 54 Part 2.7). `contain-intrinsic-size` gives the browser a placeholder
+   height so the scrollbar does not jump; the values are the typical rendered
+   heights of these blocks. */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
+}
+
+.cv-auto-short {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
+}
+
+/* Print (prompt 54, Part 2.9).
+   An article printed for a school folder should be the article: no rail, no
+   ad slots, no newsletter box, no comment form, no floating chips. Links get
+   their href printed after them so a paper copy is still navigable, and the
+   prose goes black on white regardless of the dark theme. */
+@media print {
+  :root {
+    color-scheme: light;
+  }
+
+  body {
+    background: #fff !important;
+    color: #111 !important;
+  }
+
+  header,
+  footer,
+  nav,
+  aside,
+  form,
+  [role="banner"],
+  [role="contentinfo"],
+  [role="complementary"],
+  [data-print="hide"],
+  .print\:hidden {
+    display: none !important;
+  }
+
+  main,
+  article {
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .prose-anime,
+  .prose-anime p,
+  .prose-anime li,
+  .prose-anime blockquote,
+  .prose-anime td,
+  .prose-anime th {
+    color: #111 !important;
+    font-size: 11pt !important;
+    line-height: 1.5 !important;
+  }
+
+  .prose-anime h2,
+  .prose-anime h3,
+  .prose-anime h4 {
+    color: #000 !important;
+    break-after: avoid-page;
+  }
+
+  .prose-anime img,
+  .prose-anime figure,
+  .prose-anime table {
+    break-inside: avoid;
+    max-width: 100% !important;
+  }
+
+  .prose-anime a {
+    color: #111 !important;
+    text-decoration: underline !important;
+  }
+
+  .prose-anime a[href^="http"]::after {
+    content: " (" attr(href) ")";
+    font-size: 8pt;
+    word-break: break-all;
+    opacity: 0.8;
+  }
+
+  /* Keep the header block with the first paragraph. */
+  article > header,
+  article h1 {
+    break-after: avoid-page;
+  }
+
+  /* Spoilers print EXPANDED and marked (prompt 54 Part 2.9). The documented
+     rule: a paper copy cannot be clicked, so hiding the text would just be a
+     blank box. The marker says why the text is there. */
+  details[data-spoiler] > *:not(summary) {
+    display: block !important;
+  }
+
+  details[data-spoiler] > summary::after {
+    content: " (spoiler)";
+    font-size: 8pt;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  /* A blockquote, infobox or table split across two sheets is unreadable. */
+  blockquote,
+  [data-infobox],
+  [data-timeline],
+  [data-comparison] {
+    break-inside: avoid;
+  }
+
+  /* The credit under a cover belongs on the paper too. */
+  figcaption {
+    color: #333 !important;
+    font-size: 8pt !important;
+  }
+
+  /* The footer block the article page renders for print only. */
+  .print-footer {
+    display: block !important;
+    margin-top: 18pt;
+    border-top: 0.5pt solid #999;
+    padding-top: 6pt;
+    font-size: 8pt;
+    color: #333;
+  }
+}

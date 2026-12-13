@@ -14,6 +14,7 @@ type JsonNode = {
   attrs?: Record<string, unknown>
   content?: JsonNode[]
   text?: string
+  marks?: { type?: string; attrs?: Record<string, unknown> }[]
 }
 
 export type DocMention = EntityMentionInput

@@ -100,6 +100,7 @@ export async function saveDraftAction(id: number, payload: unknown): Promise<Dra
     tags: data.tags,
     coverImage: data.coverImage,
     coverCredit: data.coverCredit,
+    coverAlt: data.coverAlt,
     contentMd: data.contentMd,
     sources: data.sources,
     wordCount: buildChecklist({
@@ -197,6 +198,7 @@ export async function submitForReviewAction(id: number, payload: unknown): Promi
     tags: data.tags,
     coverImage: data.coverImage,
     coverCredit: data.coverCredit,
+    coverAlt: data.coverAlt,
     contentMd: sanitizedBody,
     sources: data.sources,
     wordCount: checklist.wordCount,

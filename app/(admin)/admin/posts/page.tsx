@@ -3,11 +3,29 @@ import { Plus, Eye, Pencil } from "lucide-react"
 import { getAdminPosts } from "@/lib/admin-queries"
 import { formatDate } from "@/lib/posts"
 import { DeletePostButton } from "@/components/admin/delete-post-button"
+import { ArchivePostButton, RestorePostButton } from "@/components/admin/archive-post-button"
+import { sql } from "@/lib/db"
 
 export const metadata = { title: "Posts" }
 
+type ArchivedRow = { id: number; slug: string; title: string; archived_at: string; reason: string | null }
+
 export default async function AdminPostsPage() {
   const posts = await getAdminPosts()
+  // The archive store (Part 4.6): the documents that were taken down, so an
+  // editor can see what happened and restore one as a draft.
+  let archived: ArchivedRow[] = []
+  try {
+    archived = (await sql`
+      SELECT id, slug, title, archived_at, reason
+        FROM post_archive
+       WHERE restored_at IS NULL
+       ORDER BY archived_at DESC
+       LIMIT 25
+    `) as unknown as ArchivedRow[]
+  } catch {
+    archived = []
+  }
 
   return (
     <div className="space-y-6">
@@ -78,6 +96,7 @@ export default async function AdminPostsPage() {
                   >
                     <Pencil className="h-4 w-4" />
                   </Link>
+                  <ArchivePostButton id={p.id} title={p.title} />
                   <DeletePostButton id={p.id} title={p.title} />
                 </div>
               </li>
@@ -85,6 +104,33 @@ export default async function AdminPostsPage() {
           </ul>
         )}
       </div>
+
+      <section className="rounded-xl border border-border bg-card">
+        <header className="border-b border-border px-4 py-3">
+          <h2 className="text-sm font-semibold">Archive</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Taken-down articles. The address answers 410 Gone; restoring brings the article back as a draft.
+          </p>
+        </header>
+        {archived.length === 0 ? (
+          <p className="px-4 py-6 text-sm text-muted-foreground">Nothing archived.</p>
+        ) : (
+          <ul className="divide-y divide-border">
+            {archived.map((row) => (
+              <li key={row.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className="line-clamp-1 text-sm font-medium">{row.title}</p>
+                  <p className="text-xs text-muted-foreground">
+                    /{row.slug} · archived {formatDate(row.archived_at)}
+                    {row.reason ? ` · ${row.reason}` : ""}
+                  </p>
+                </div>
+                <RestorePostButton archiveId={row.id} title={row.title} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   )
 }

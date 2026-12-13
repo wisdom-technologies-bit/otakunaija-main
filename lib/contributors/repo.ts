@@ -36,6 +36,8 @@ export type ContributorRow = {
   created_at: string
   last_login_at: string | null
   notes: string | null
+  /** First-run tour completion (reader-54). Null until the writer finishes or skips it. */
+  onboarded_at?: string | null
 }
 
 export type SubmissionStatus =
@@ -43,6 +45,12 @@ export type SubmissionStatus =
   | "submitted"
   | "changes_requested"
   | "approved"
+  // Prompt 54 Part 4: the workflow's own states. The column's CHECK constraint
+  // was widened in docs/sql/reader-54.sql section 6.
+  | "scheduled"
+  | "published"
+  | "archived"
+  | "publish_failed"
   | "rejected"
   | "withdrawn"
   | "unpublished"
@@ -94,10 +102,21 @@ export type SubmissionRow = {
   content_json?: unknown
   cover_image: string | null
   cover_credit: string | null
+  /** Prompt 54 Part 2: the cover's alt text, stored instead of discarded. */
+  cover_alt?: string | null
+  /** Prompt 54 Part 1.5: optional search title and description. */
+  seo_title?: string | null
+  seo_description?: string | null
   category: string | null
   tags: string[] | null
   /** Manual read time in minutes; null means "calculate from the words". */
   read_time_override?: number | null
+  /**
+   * Prompt 54 Part 4.3: when a scheduled piece goes live. Null for everything
+   * that is not scheduled. Optional because a deploy can land before
+   * docs/sql/reader-54.sql adds the column.
+   */
+  scheduled_for?: string | null
   sources: { url: string; label: string }[] | null
   status: SubmissionStatus
   editor_note: string | null
@@ -444,6 +463,8 @@ export type DraftSaveInput = {
   tags: string[]
   coverImage: string
   coverCredit: string
+  /** The cover's alt text, required by the checks and now actually stored. */
+  coverAlt?: string
   contentMd: string
   sources: { url: string; label: string }[]
   wordCount: number
@@ -484,6 +505,7 @@ export async function saveSubmissionDraftGuarded(
                tags = ${input.tags},
                cover_image = ${input.coverImage || null},
                cover_credit = ${input.coverCredit || null},
+               cover_alt = ${input.coverAlt || null},
                content_md = ${input.contentMd},
                content_json = ${input.contentJson === undefined || input.contentJson === null ? null : JSON.stringify(input.contentJson)}::jsonb,
                sources = ${JSON.stringify(input.sources)}::jsonb,
@@ -503,6 +525,7 @@ export async function saveSubmissionDraftGuarded(
                tags = ${input.tags},
                cover_image = ${input.coverImage || null},
                cover_credit = ${input.coverCredit || null},
+               cover_alt = ${input.coverAlt || null},
                content_md = ${input.contentMd},
                content_json = ${input.contentJson === undefined || input.contentJson === null ? null : JSON.stringify(input.contentJson)}::jsonb,
                sources = ${JSON.stringify(input.sources)}::jsonb,
@@ -562,6 +585,7 @@ export async function submitSubmission(
     tags: string[]
     coverImage: string
     coverCredit: string
+    coverAlt?: string
     contentMd: string
     sources: { url: string; label: string }[]
     wordCount: number
@@ -581,6 +605,7 @@ export async function submitSubmission(
              tags = ${input.tags},
              cover_image = ${input.coverImage},
              cover_credit = ${input.coverCredit},
+             cover_alt = ${input.coverAlt || null},
              content_md = ${input.contentMd},
              content_json = ${input.contentJson === undefined || input.contentJson === null ? null : JSON.stringify(input.contentJson)}::jsonb,
              sources = ${JSON.stringify(input.sources)}::jsonb,

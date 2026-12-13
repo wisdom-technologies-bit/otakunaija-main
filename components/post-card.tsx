@@ -5,6 +5,7 @@ import { FreshnessBadge } from "@/components/freshness-badge"
 import { PostCoverFallback } from "@/components/post-cover-fallback"
 import { RelativeTime } from "@/components/home/relative-time"
 import { NEW_POST_WINDOW_HOURS, isNewPost, resolveCover } from "@/lib/post-ui"
+import { isBreaking } from "@/lib/post-meta"
 import type { Post } from "@/lib/posts"
 import { cn } from "@/lib/utils"
 
@@ -91,6 +92,9 @@ export function PostCard({
           {!isRow ? (
             <div className="otk-card-chips">
               <span className="otk-chip">{post.category}</span>
+              {isBreaking(post.breaking_until) ? (
+                <span className="otk-chip bg-destructive text-destructive-foreground">Breaking</span>
+              ) : null}
             </div>
           ) : null}
           <FreshnessBadge
@@ -104,6 +108,9 @@ export function PostCard({
           {isRow ? (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="otk-chip">{post.category}</span>
+              {isBreaking(post.breaking_until) ? (
+                <span className="otk-chip bg-destructive text-destructive-foreground">Breaking</span>
+              ) : null}
             </div>
           ) : null}
           <Heading className="otk-card-title line-clamp-2">{post.title}</Heading>

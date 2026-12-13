@@ -5,6 +5,7 @@
  * been applied, `entitiesAvailable()` is false and the callers show a staff-only
  * "database update pending" notice. Nothing throws a 500 at a reader.
  */
+import { unstable_cache, revalidateTag } from "next/cache"
 import { sql } from "@/lib/db"
 import type {
   Entity,
@@ -218,26 +219,64 @@ export async function searchEntities(
 }
 
 /** The exact name/alias match used by auto-suggest. Longest match wins upstream. */
-export async function listEntityNamesForMatching(limit = 500, contributorId: number | null = null): Promise<
-  { id: number; type: EntityType; name: string; terms: string[]; status: string }[]
-> {
+/**
+ * The editor's auto-suggest list: names and aliases of active entities.
+ *
+ * Cached with a TAG rather than a browser `max-age`. Prompt 54 Part 1.8: a new
+ * entity used to take up to five minutes to appear in the picker because the
+ * only invalidation was a client-side `max-age=300`. Now the list is a tagged
+ * server cache, and `bustEntityNameCache()` runs on approve, merge, rename and
+ * hide, so a new entity shows up on the next request. The 60-second window is a
+ * backstop for a write path that forgets to bust, not the mechanism.
+ */
+const _entityNames = unstable_cache(
+  async (
+    limit: number,
+    contributorId: number | null,
+  ): Promise<{ id: number; type: EntityType; name: string; terms: string[]; status: string }[]> => {
+    const rows = (await sql`
+      SELECT id, type, name, native_name, aliases, status
+        FROM entities
+       WHERE status = 'active'
+          OR (status = 'pending' AND ${contributorId}::bigint IS NOT NULL
+              AND created_by_type = 'contributor' AND created_by = ${contributorId?.toString() ?? null})
+       ORDER BY updated_at DESC
+       LIMIT ${Math.min(Math.max(limit, 1), 2000)}::int
+    `) as { id: number; type: string; name: string; native_name: string | null; aliases: string[] | null; status: string }[]
+    return rows.map((row) => ({
+      id: Number(row.id),
+      type: row.type as EntityType,
+      name: row.name,
+      terms: [row.name, row.native_name ?? "", ...(row.aliases ?? [])].map((term) => term.trim()).filter(Boolean),
+      status: String(row.status),
+    }))
+  },
+  ["entity-names"],
+  { revalidate: 60, tags: ["entity-names"] },
+)
+
+export async function listEntityNamesForMatching(
+  limit = 500,
+  contributorId: number | null = null,
+): Promise<{ id: number; type: EntityType; name: string; terms: string[]; status: string }[]> {
   if (!(await entitiesAvailable())) return []
-  const rows = (await sql`
-    SELECT id, type, name, native_name, aliases, status
-      FROM entities
-     WHERE status = 'active'
-        OR (status = 'pending' AND ${contributorId}::bigint IS NOT NULL
-            AND created_by_type = 'contributor' AND created_by = ${contributorId?.toString() ?? null})
-     ORDER BY updated_at DESC
-     LIMIT ${Math.min(Math.max(limit, 1), 2000)}
-  `) as { id: number; type: string; name: string; native_name: string | null; aliases: string[] | null; status: string }[]
-  return rows.map((row) => ({
-    id: Number(row.id),
-    type: row.type as EntityType,
-    name: row.name,
-    terms: [row.name, row.native_name ?? "", ...(row.aliases ?? [])].map((term) => term.trim()).filter(Boolean),
-    status: String(row.status),
-  }))
+  try {
+    return await _entityNames(limit, contributorId)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Invalidate the picker's cache. Called after any write that changes which
+ * entities exist, what they are called, or whether they are visible.
+ */
+export function bustEntityNameCache(): void {
+  try {
+    revalidateTag("entity-names", "max")
+  } catch {
+    // Outside a request scope (a script, a test): nothing to revalidate.
+  }
 }
 
 export function slugifyEntity(name: string): string {
@@ -363,6 +402,7 @@ export async function updateEntity(
     before: { name: before.name, slug: before.slug, summary: before.summary, status: before.status },
     after: { name: after.name, slug: after.slug, summary: after.summary, status: after.status },
   })
+  bustEntityNameCache()
   return after
 }
 
@@ -422,6 +462,7 @@ export async function mergeEntities(
   `
   await recordEntityEdit(fromId, actor, "merge", { into: intoId, movedMentions: mentions.length })
   await recordEntityEdit(intoId, actor, "merge-from", { from: fromId, movedMentions: mentions.length })
+  bustEntityNameCache()
   return { ok: true }
 }
 
@@ -432,7 +473,10 @@ export async function hideEntity(id: number, hidden: boolean, actor: string): Pr
      WHERE id = ${id} AND status <> 'merged'
     RETURNING id
   `) as { id: number }[]
-  if (rows[0]) await recordEntityEdit(id, actor, hidden ? "hide" : "unhide", {})
+  if (rows[0]) {
+    await recordEntityEdit(id, actor, hidden ? "hide" : "unhide", {})
+    bustEntityNameCache()
+  }
   return Boolean(rows[0])
 }
 
@@ -451,6 +495,7 @@ export async function deleteEntity(id: number, actor: string): Promise<{ ok: boo
   // own history with it. Deleting is only offered for an entity nothing
   // references, and hide/merge (which do keep history) are the normal routes.
   void actor
+  bustEntityNameCache()
   return { ok: true }
 }
 

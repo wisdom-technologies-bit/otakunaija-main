@@ -33,7 +33,13 @@ export const ARTICLE_TABS = [
   { key: "drafts", label: "Drafts", statuses: ["draft"] },
   { key: "in_review", label: "In review", statuses: ["submitted"] },
   { key: "changes", label: "Changes requested", statuses: ["changes_requested"] },
-  { key: "published", label: "Published", statuses: ["approved"] },
+  // Prompt 54 Part 4.8: the workflow's own states, in the order a writer meets
+  // them. "Approved" and "Published" are separate because they are: an approved
+  // piece can sit unscheduled, and a published one is live.
+  { key: "approved", label: "Approved", statuses: ["approved"] },
+  { key: "scheduled", label: "Scheduled", statuses: ["scheduled"] },
+  { key: "published", label: "Published", statuses: ["published"] },
+  { key: "archived", label: "Archived", statuses: ["archived"] },
   { key: "rejected", label: "Rejected", statuses: ["rejected"] },
 ] as const
 

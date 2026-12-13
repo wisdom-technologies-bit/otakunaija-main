@@ -17,6 +17,25 @@ import {
   withdrawSubmissionAction,
 } from "@/app/actions/submissions"
 import { formatDate } from "@/lib/post-meta"
+
+/**
+ * "Scheduled for 14 Dec, 09:30" in the site's own timezone.
+ *
+ * Uses Intl with an explicit zone rather than the browser's, so a writer abroad
+ * sees the time the article actually goes live (prompt 54 Part 4.3).
+ */
+function formatScheduleTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Africa/Lagos",
+    timeZoneName: "short",
+  }).format(date)
+}
 import { EmptyState } from "@/components/studio/empty-state"
 
 export const metadata: Metadata = {
@@ -30,7 +49,10 @@ const STATUS_LABEL: Record<string, string> = {
   draft: "Draft",
   submitted: "In review",
   changes_requested: "Changes requested",
-  approved: "Published",
+  approved: "Approved",
+  scheduled: "Scheduled",
+  published: "Published",
+  archived: "Archived",
   rejected: "Not accepted",
   withdrawn: "Withdrawn",
   unpublished: "Unpublished",
@@ -41,6 +63,9 @@ const STATUS_STYLE: Record<string, string> = {
   submitted: "bg-primary/15 text-primary",
   changes_requested: "bg-orange-500/15 text-orange-600 dark:text-orange-300",
   approved: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+  scheduled: "bg-sky-500/15 text-sky-600 dark:text-sky-300",
+  published: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+  archived: "bg-muted text-foreground/60",
   rejected: "bg-destructive/15 text-destructive",
   withdrawn: "bg-muted text-foreground/60",
   unpublished: "bg-muted text-foreground/60",
@@ -73,12 +98,20 @@ function RowActions({ article }: { article: ArticleRow }) {
           </button>
         </form>
       ) : null}
-      {article.status === "approved" && article.postSlug ? (
+      {(article.status === "published" || article.status === "approved") && article.postSlug ? (
         <Link href={`/blog/${article.postSlug}`} className="studio-tap font-medium text-foreground/70 hover:text-foreground hover:underline">
           View live
         </Link>
       ) : null}
-      {article.status === "approved" && article.postId ? (
+      {/* 4.8: a scheduled piece says when, and the writer cannot change it. */}
+      {article.status === "scheduled" ? (
+        <span className="text-muted-foreground">
+          {article.scheduledFor
+            ? `Scheduled for ${formatScheduleTime(article.scheduledFor)}`
+            : "Scheduled"}
+        </span>
+      ) : null}
+      {(article.status === "published" || article.status === "approved") && article.postId ? (
         <form action={startEditAction}>
           <input type="hidden" name="postId" value={article.postId} />
           <button type="submit" className="studio-tap font-medium text-foreground/70 hover:text-foreground hover:underline">

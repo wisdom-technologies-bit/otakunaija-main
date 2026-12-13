@@ -156,6 +156,8 @@ export const submissionDraftSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(TAG_MAX)).max(TAGS_MAX),
   coverImage: z.string().trim().max(1000),
   coverCredit: z.string().trim().max(COVER_CREDIT_MAX),
+  /** Prompt 54 Part 2: the cover's alt text. Optional so an older client still saves. */
+  coverAlt: z.string().trim().max(300).optional().default(""),
   contentMd: z.string().max(200_000),
   sources: z
     .array(

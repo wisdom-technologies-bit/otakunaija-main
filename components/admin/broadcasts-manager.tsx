@@ -33,6 +33,7 @@ export function BroadcastsManager({ initial }: { initial: Row[] }) {
   const [body, setBody] = useState("")
   const [level, setLevel] = useState<BroadcastLevel>("info")
   const [days, setDays] = useState("")
+  const [delivery, setDelivery] = useState<"dashboard" | "dashboard_email">("dashboard")
   const [error, setError] = useState<string | null>(null)
   const [sent, setSent] = useState(false)
   const [pending, startTransition] = useTransition()
@@ -46,6 +47,7 @@ export function BroadcastsManager({ initial }: { initial: Row[] }) {
         bodyMd: body,
         level,
         expiresInDays: days.trim() === "" ? null : Number(days),
+        delivery,
       })
       if (!outcome.ok) {
         setError(outcome.error)
@@ -70,6 +72,7 @@ export function BroadcastsManager({ initial }: { initial: Row[] }) {
       setBody("")
       setDays("")
       setSent(true)
+      setDelivery("dashboard")
     })
   }
 
@@ -132,6 +135,23 @@ export function BroadcastsManager({ initial }: { initial: Row[] }) {
                 </option>
               ))}
             </select>
+          </div>
+          <div>
+            <label className="block text-sm font-medium" htmlFor="broadcast-delivery">
+              Delivery
+            </label>
+            <select
+              id="broadcast-delivery"
+              value={delivery}
+              onChange={(event) => setDelivery(event.target.value as "dashboard" | "dashboard_email")}
+              className="mt-1 rounded-md border border-border bg-background px-2 py-2 text-sm"
+            >
+              <option value="dashboard">Dashboard only</option>
+              <option value="dashboard_email">Dashboard + email</option>
+            </select>
+            <span className="mt-1 block text-[11px] text-muted-foreground">
+              Email goes to active writers only, throttled, and never to a suspended account.
+            </span>
           </div>
           <div>
             <label className="block text-sm font-medium" htmlFor="broadcast-days">

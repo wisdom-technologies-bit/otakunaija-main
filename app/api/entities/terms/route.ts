@@ -19,6 +19,15 @@ export async function GET() {
   const rows = await listEntityNamesForMatching(500, contributor?.id ?? null)
   return NextResponse.json(
     { entities: rows },
-    { headers: { "Cache-Control": "private, max-age=300" } },
+    {
+      headers: {
+        // Private (the list includes the caller's own pending suggestions, so it
+        // must never be shared by a CDN), short, and revalidated in the
+        // background. The real invalidation is the server-side tag
+        // (lib/entities/queries.ts, bustEntityNameCache), so a new entity shows
+        // up on the next request rather than in five minutes.
+        "Cache-Control": "private, max-age=30, stale-while-revalidate=300",
+      },
+    },
   )
 }

@@ -4,6 +4,7 @@ import { redirect } from "next/navigation"
 import { ArrowRight, Clock, FileText, Inbox, PenLine } from "lucide-react"
 import { AttentionStrip } from "@/components/studio/attention-strip"
 import { BroadcastBanner } from "@/components/studio/broadcast-banner"
+import { OnboardingTour } from "@/components/studio/onboarding-tour"
 import { liveBroadcasts } from "@/lib/contributors/broadcasts"
 import { ActivityFeed } from "@/components/studio/activity-feed"
 import { EarningsCard } from "@/components/studio/earnings-card"
@@ -84,6 +85,7 @@ export default async function StudioOverviewPage() {
         </p>
       </header>
 
+      <OnboardingTour show={!contributor.onboarded_at} />
       <BroadcastBanner broadcasts={broadcasts} />
       <AttentionStrip items={attention} />
 
