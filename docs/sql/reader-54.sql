@@ -441,3 +441,14 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 );
 
 CREATE INDEX IF NOT EXISTS webhook_deliveries_endpoint_idx ON webhook_deliveries (endpoint_id, created_at DESC);
+
+-- ============================================================
+-- 14. Admin-authored drafts (Part 4.2)
+-- ============================================================
+-- An admin writes into the same submissions table the contributors use, so a
+-- draft never touches `posts` until publishDocument() writes it.
+ALTER TABLE contributor_submissions ADD COLUMN IF NOT EXISTS author_kind text NOT NULL DEFAULT 'contributor';
+-- An admin draft has no contributor behind it.
+ALTER TABLE contributor_submissions ALTER COLUMN contributor_id DROP NOT NULL;
+CREATE INDEX IF NOT EXISTS contributor_submissions_author_kind_idx
+  ON contributor_submissions (author_kind, status, updated_at DESC);

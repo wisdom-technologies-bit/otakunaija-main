@@ -130,6 +130,8 @@ short version:
 | 4.5 IndexNow: payload builder, key gate, short timeout, never throws | done-unit-only | `lib/studio/indexnow.ts:1`, `tests/studio/indexnow.test.ts` |
 | 4.5 the key file at `/<key>.txt` | **not done** — serving it needs a root dynamic route, which would shadow every unmatched path; it needs a deliberate decision, not a guess | — |
 | 4.6 archive: `archived_at`, tombstone, revalidation, restore | done-unit-only | `app/actions/post-lifecycle.ts` (`archivePostAction`, `restorePostAction`) |
+| 4.2 admin drafts live outside `posts`: `author_kind`, nullable `contributor_id`, create action, `/admin/drafts` list | done-unit-only — SQL applied to the local harness; a draft row was created and `posts` stayed at 0 rows for its slug; the page is in the production build | `app/actions/schedule.ts` (`createAdminDraftAction`), `app/(admin)/admin/drafts/page.tsx:1`, `docs/sql/reader-54.sql` §14 |
+| 4.2 Save draft / Submit for review / Approve / Schedule / Publish now in the studio top bar | **partly** — the workflow panel on the review screen offers the legal moves; the studio's own top bar is unchanged | `components/admin/workflow-panel.tsx` |
 | 4.7 public-leak guarantee: `published_at <= NOW()` and `archived_at IS NULL` on every public query, plus a guard at the one place a slug becomes a page | done-browser-verified | `lib/posts.ts`, `app/(site)/blog/[slug]/page.tsx:118` |
 | 4.7 lint test: every file that reads `posts` is filtered or named as staff-only | done-unit-only | `tests/studio/public-leak-lint.test.ts` |
 
@@ -232,12 +234,6 @@ Part 4 lands, in commit order, with the SQL run first.
 
 Everything below is unbuilt, with the file to open first.
 
-1. **4.2 admin drafts.** `app/(admin)/admin/studio/` writes a `posts` row on
-   first save, so an admin article has no draft. Add `author_kind` to
-   `contributor_submissions` (default `contributor`), let the studio create a
-   submission row instead of a post, and give the top bar Save draft / Submit for
-   review / Approve / Schedule / Publish now. `publishDocument()` already
-   accepts the `approved` path, so the publish side needs no change.
 2. **4.8 contributor tabs.** The dashboard does not live under
    `app/(site)/contributor`; find it with
    `grep -rl "Draft" app components | grep -i contrib`. Add Approved, Scheduled

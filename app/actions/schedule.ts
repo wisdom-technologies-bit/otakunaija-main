@@ -18,6 +18,7 @@ import { sql } from "@/lib/db"
 import { logOnce } from "@/lib/log-once"
 import { describeSchedule, parseScheduleInput } from "@/lib/studio/schedule"
 import { publishDocument } from "@/lib/studio/publish-document"
+import { slugifyTitle } from "@/lib/news/slug"
 import { checkMentions, syncMentions } from "@/lib/studio/mentions"
 
 export type ScheduleResult = { ok: true; when: string } | { ok: false; error: string }
@@ -217,4 +218,41 @@ export async function publishBreakingAction(input: { submissionId: number }): Pr
   revalidatePath("/blog")
   revalidatePath("/")
   return { ok: true, when: result.slug }
+}
+
+/**
+ * An admin draft (prompt 54 Part 4.2).
+ *
+ * Admin articles used to write their `posts` row the moment the editor opened,
+ * which meant an admin article had no draft state at all and "unpublish" was a
+ * delete. A draft now lives in the same submissions table the contributors use,
+ * with `author_kind = 'admin'` and no contributor behind it, and it reaches
+ * `posts` only when publishDocument() is called.
+ */
+export async function createAdminDraftAction(input: {
+  title: string
+}): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
+  await requireAdminSession()
+  const title = (input.title ?? "").trim().slice(0, 200)
+  if (!title) return { ok: false, error: "A draft needs a title." }
+
+  const slug = `${slugifyTitle(title) || "draft"}-${Date.now().toString(36)}`
+  const rows = (await sql`
+    INSERT INTO contributor_submissions
+      (contributor_id, author_kind, title, slug, status, content_json)
+    VALUES
+      (NULL, 'admin'::text, ${title}::text, ${slug}::text, 'draft'::text,
+       '{"type":"doc","content":[]}'::jsonb)
+    RETURNING id
+  `) as unknown as { id: number }[]
+
+  const row = rows[0]
+  if (!row) return { ok: false, error: "The draft could not be created." }
+
+  await sql`
+    INSERT INTO workflow_transitions (submission_id, from_status, to_status, actor_type, actor_name, note)
+    VALUES (${row.id}::int, 'draft'::text, 'draft'::text, 'admin', 'admin', 'Admin draft created.'::text)
+  `
+  revalidatePath("/admin/drafts")
+  return { ok: true, id: Number(row.id) }
 }
