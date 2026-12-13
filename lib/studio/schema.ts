@@ -11,7 +11,7 @@
  * restricts it to https/mailto.
  */
 
-import { Node, getSchema, type Extensions } from "@tiptap/core"
+import { Mark, Node, getSchema, type Extensions } from "@tiptap/core"
 import StarterKit from "@tiptap/starter-kit"
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table"
 import Image from "@tiptap/extension-image"
@@ -200,6 +200,69 @@ const Comparison = Node.create({
   },
 })
 
+/**
+ * The BEFORE/AFTER comparison slider (prompt 54 Part 2.4).
+ *
+ * Two pictures from the media library and two labels ("TV" / "Blu-ray"). The
+ * data is boring on purpose: the reader renders the slider from attributes
+ * alone, the server validates both alts and both credits, and markdown gets a
+ * readable two-image fallback. No raw HTML, no arbitrary URL: the same image
+ * host allowlist the image block uses applies to both frames.
+ */
+const ImageCompare = Node.create({
+  name: "imageCompare",
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: true,
+  addAttributes() {
+    return {
+      title: { default: "" },
+      beforeSrc: { default: "" },
+      beforeAlt: { default: "" },
+      beforeCredit: { default: "" },
+      beforeLabel: { default: "Before" },
+      afterSrc: { default: "" },
+      afterAlt: { default: "" },
+      afterCredit: { default: "" },
+      afterLabel: { default: "After" },
+      width: { default: null },
+      height: { default: null },
+    }
+  },
+  parseHTML() {
+    return [{ tag: "div[data-image-compare]" }]
+  },
+  renderHTML() {
+    return ["div", { "data-image-compare": "" }]
+  },
+})
+
+/**
+ * RUBY annotations (prompt 54 Part 2.4).
+ *
+ * A mark, not a node, because the reading belongs to a run of text: the base
+ * text is the marked text and `reading` is what goes in <rt>. Rendered with
+ * <rp> as well so a browser without ruby support still shows
+ * "base (reading)" instead of the reading glued to the word.
+ */
+const Ruby = Mark.create({
+  name: "ruby",
+  inclusive: false,
+  addAttributes() {
+    return {
+      reading: { default: "" },
+    }
+  },
+  parseHTML() {
+    return [{ tag: "ruby" }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    const reading = String(HTMLAttributes.reading ?? "")
+    return ["ruby", {}, 0, ["rp", {}, "("], ["rt", {}, reading], ["rp", {}, ")"]]
+  },
+})
+
 /** Inline marker `[^1]` pointing at the citations list. */
 const Citation = Node.create({
   name: "citation",
@@ -238,6 +301,28 @@ const CitationsList = Node.create({
   },
 })
 
+/**
+ * The table, with one extra attribute: `sortable` (prompt 54 Part 2.4).
+ *
+ * The attribute lives on the table node, so a document says "this table can be
+ * sorted by clicking a header". The reader renders a plain, scrollable table on
+ * the server and the island only adds the header buttons on top, so a browser
+ * without JavaScript still gets the whole table.
+ */
+const StudioTable = Table.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      sortable: {
+        default: false,
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-sortable") === "true",
+        renderHTML: (attributes: Record<string, unknown>) =>
+          attributes.sortable === true ? { "data-sortable": "true" } : {},
+      },
+    }
+  },
+})
+
 const StudioImage = Image.extend({
   addAttributes() {
     return {
@@ -249,6 +334,10 @@ const StudioImage = Image.extend({
       height: { default: null },
       blurDataUrl: { default: null },
       dominantColor: { default: null },
+      // Prompt 54 Part 2.3: "float right, 220-260px" on desktop, full width on
+      // mobile. Stored as a word, never as a pixel value, so the reader decides
+      // the width and print can ignore it.
+      float: { default: null },
     }
   },
 })
@@ -268,7 +357,7 @@ export const studioExtensions: Extensions = [
     protocols: ["https", "mailto"],
     HTMLAttributes: { rel: "nofollow ugc noopener", target: "_blank" },
   }),
-  Table.configure({ resizable: false }),
+  StudioTable.configure({ resizable: false }),
   TableRow,
   TableHeader,
   TableCell,
@@ -282,6 +371,8 @@ export const studioExtensions: Extensions = [
   Infobox,
   Timeline,
   Comparison,
+  ImageCompare,
+  Ruby,
 ]
 
 /** The ProseMirror schema. Identical on the client and on the server. */

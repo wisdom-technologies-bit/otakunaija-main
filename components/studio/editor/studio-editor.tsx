@@ -48,7 +48,7 @@ import {
 import { studioExtensions, emptyDoc, CALLOUT_KINDS, type StudioDoc } from "@/lib/studio/schema"
 import { ReactNodeViewRenderer } from "@tiptap/react"
 import type { Node as TiptapNode } from "@tiptap/core"
-import { ComparisonView, InfoboxView, TimelineView } from "./block-editors"
+import { ComparisonView, ImageCompareView, InfoboxView, TimelineView } from "./block-editors"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { docToMarkdown } from "@/lib/studio/serialize-markdown"
 import { runChecks, type CheckMeta, type CheckReport } from "@/lib/studio/checks"
@@ -256,6 +256,8 @@ export function StudioEditor(props: StudioEditorProps) {
   // Names on the site, for the auto-suggest rule. One request per session.
   const [entityTerms, setEntityTerms] = useState<{ id: number; type: string; name: string; terms: string[]; status: string }[]>([])
   const [embedDialogOpen, setEmbedDialogOpen] = useState(false)
+  /** Prompt 54 Part 2.4: the reading dialog for a ruby annotation. */
+  const [rubyDialogOpen, setRubyDialogOpen] = useState(false)
   /** The `?` sheet: the real shortcut list, from lib/studio/shortcuts.ts. */
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [conflict, setConflict] = useState<StudioConflictCopy | null>(null)
@@ -291,6 +293,7 @@ export function StudioEditor(props: StudioEditorProps) {
         if (name === "infobox") return (extension as TiptapNode).extend({ addNodeView: () => ReactNodeViewRenderer(InfoboxView) })
         if (name === "timeline") return (extension as TiptapNode).extend({ addNodeView: () => ReactNodeViewRenderer(TimelineView) })
         if (name === "comparison") return (extension as TiptapNode).extend({ addNodeView: () => ReactNodeViewRenderer(ComparisonView) })
+        if (name === "imageCompare") return (extension as TiptapNode).extend({ addNodeView: () => ReactNodeViewRenderer(ImageCompareView) })
         return extension
       }),
     [],
@@ -821,6 +824,36 @@ export function StudioEditor(props: StudioEditorProps) {
             })
             .run()
           break
+        case "imageCompare":
+          chain
+            .insertContent({
+              type: "imageCompare",
+              attrs: {
+                title: "",
+                beforeSrc: "",
+                beforeAlt: "",
+                beforeCredit: "",
+                beforeLabel: "Before",
+                afterSrc: "",
+                afterAlt: "",
+                afterCredit: "",
+                afterLabel: "After",
+              },
+            })
+            .run()
+          break
+        case "sortableTable":
+          // A header row is part of the block: the reader sorts by clicking one.
+          chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+          editor.chain().focus().updateAttributes("table", { sortable: true }).run()
+          break
+        case "ruby": {
+          // Ruby is a MARK, so it applies to the selection rather than inserting
+          // a block. With no selection there is nothing to annotate, so the
+          // editor opens the reading dialog and the writer types the base text.
+          setRubyDialogOpen(true)
+          break
+        }
         case "entityMention": {
           // Open the picker at the caret with an empty query: the writer picks
           // the entity, and the mention is inserted with the caret after it.
@@ -1247,6 +1280,28 @@ export function StudioEditor(props: StudioEditorProps) {
         </div>
       </Modal>
 
+      <RubyDialog
+        open={rubyDialogOpen}
+        initialBase={(() => {
+          if (!editor) return ""
+          const { from, to } = editor.state.selection
+          return from === to ? "" : editor.state.doc.textBetween(from, to, " ")
+        })()}
+        onClose={() => setRubyDialogOpen(false)}
+        onInsert={(base, reading) => {
+          if (!editor) return
+          const chain = editor.chain().focus()
+          const { empty } = editor.state.selection
+          if (!empty) {
+            // A selection is annotated in place: no text is inserted, so the
+            // writer's sentence is untouched.
+            chain.setMark("ruby", { reading }).run()
+          } else {
+            chain.insertContent({ type: "text", text: base, marks: [{ type: "ruby", attrs: { reading } }] }).run()
+          }
+          setRubyDialogOpen(false)
+        }}
+      />
       <EmbedDialog
         open={embedDialogOpen}
         onClose={() => setEmbedDialogOpen(false)}
@@ -2045,4 +2100,85 @@ function detectMentionTrigger(editor: Editor): MentionRange | null {
   } catch {
     return null
   }
+}
+
+/**
+ * The ruby (furigana) dialog.
+ *
+ * Ruby is a mark, so it needs the base text and the reading together: with a
+ * selection the base is already there and only the reading is asked for; with no
+ * selection both fields are filled in and the pair is inserted as one text node
+ * carrying the mark.
+ */
+function RubyDialog({
+  open,
+  initialBase,
+  onClose,
+  onInsert,
+}: {
+  open: boolean
+  initialBase: string
+  onClose: () => void
+  onInsert: (base: string, reading: string) => void
+}) {
+  const [base, setBase] = useState(initialBase)
+  const [reading, setReading] = useState("")
+
+  useEffect(() => {
+    if (open) {
+      setBase(initialBase)
+      setReading("")
+    }
+  }, [open, initialBase])
+
+  const ready = reading.trim().length > 0 && base.trim().length > 0
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Reading above the text"
+      description="For a Japanese word: the characters stay in the sentence and the reading sits above them."
+      size="sm"
+      footer={
+        <>
+          <button type="button" onClick={onClose} className="studio-tap rounded-md border border-border px-3 py-1.5 text-sm">
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={!ready}
+            onClick={() => onInsert(base, reading.trim())}
+            className="studio-tap rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+          >
+            Apply
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <label className="block">
+          <span className="text-xs font-medium">Text</span>
+          <input
+            value={base}
+            onChange={(event) => setBase(event.target.value)}
+            placeholder="東京"
+            className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+          />
+          <span className="mt-1 block text-[11px] text-muted-foreground">
+            With text selected this is already filled in and is not inserted again.
+          </span>
+        </label>
+        <label className="block">
+          <span className="text-xs font-medium">Reading</span>
+          <input
+            value={reading}
+            onChange={(event) => setReading(event.target.value.slice(0, 60))}
+            placeholder="とうきょう"
+            className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+          />
+        </label>
+      </div>
+    </Modal>
+  )
 }
