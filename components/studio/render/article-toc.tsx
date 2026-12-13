@@ -85,7 +85,9 @@ export function ArticleToc({ headings }: { headings: Heading[] }) {
     }
   }, [])
 
-  if (headings.length < 2) return null
+  // Prompt 54 Part 2: fewer than three headings is not a table of contents, it
+  // is noise next to a short article.
+  if (headings.length < 3) return null
 
   const activeText = headings.find((heading) => heading.id === active)?.text ?? headings[0]?.text ?? ""
 

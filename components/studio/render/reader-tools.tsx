@@ -3,49 +3,94 @@
 import { useEffect, useState } from "react"
 
 /**
- * The three things a reader does after finishing an article: copy the link,
- * change the type size, and print. Prompt 54 Part 2.6.
+ * The reader toolbar (prompt 54 Part 2.5).
  *
- * Deliberately small: no share SDK, no tracking, no layout shift. The type size
- * is a CSS custom property on <html> that the prose styles read, so it costs one
- * class toggle and persists for the session (localStorage, key
- * `otaku:reader-scale`). The print button is a plain `window.print()` because the
- * print stylesheet is the real work (see the @media print block in globals.css).
+ * One compact bar with every reading control: text size (S/M/L/XL), column width
+ * (standard/compact/wide), theme (site, plus a sepia reading theme for the
+ * article body only), reveal all spoilers, copy link, share and print.
+ *
+ * NO LAYOUT SHIFT. The saved preferences are applied by a tiny inline script
+ * that runs before paint (see ReaderPreferencesScript below), which sets data
+ * attributes on <html>. This component only renders the buttons and their
+ * current state, so a reader with a saved XL size never sees the page reflow.
+ *
+ * Everything is stored in localStorage inside try/catch: private mode throws on
+ * write, and a reader who blocks storage still gets the controls for the visit.
  */
 
-const SCALE_KEY = "otaku:reader-scale"
-const SCALES = ["normal", "large", "largest"] as const
-type Scale = (typeof SCALES)[number]
+export type ReaderScale = "s" | "m" | "l" | "xl"
+export type ReaderWidth = "standard" | "compact" | "wide"
+export type ReaderTheme = "site" | "sepia"
 
-function applyScale(scale: Scale) {
-  const root = document.documentElement
-  root.dataset.readerScale = scale
+const KEYS = {
+  scale: "otaku:reader-scale",
+  width: "otaku:reader-width",
+  theme: "otaku:reader-theme",
+} as const
+
+const SCALES: ReaderScale[] = ["s", "m", "l", "xl"]
+const WIDTHS: ReaderWidth[] = ["compact", "standard", "wide"]
+
+function read<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const value = window.localStorage.getItem(key)
+    if (value && (allowed as readonly string[]).includes(value)) return value as T
+  } catch {
+    // Storage blocked: the default is the right answer.
+  }
+  return fallback
+}
+
+function write(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // The choice still applies for this page view.
+  }
 }
 
 export function ReaderTools({ url, title }: { url: string; title: string }) {
   const [copied, setCopied] = useState(false)
-  const [scale, setScale] = useState<Scale>("normal")
+  const [scale, setScale] = useState<ReaderScale>("m")
+  const [width, setWidth] = useState<ReaderWidth>("standard")
+  const [theme, setTheme] = useState<ReaderTheme>("site")
+  const [spoilersOpen, setSpoilersOpen] = useState(false)
 
   useEffect(() => {
-    const stored = window.localStorage.getItem(SCALE_KEY)
-    if (stored && (SCALES as readonly string[]).includes(stored)) {
-      setScale(stored as Scale)
-      applyScale(stored as Scale)
-    }
+    setScale(read(KEYS.scale, SCALES, "m"))
+    setWidth(read(KEYS.width, WIDTHS, "standard"))
+    setTheme(read(KEYS.theme, ["site", "sepia"] as const, "site"))
   }, [])
 
-  const cycleScale = () => {
-    const next = SCALES[(SCALES.indexOf(scale) + 1) % SCALES.length]
+  const root = typeof document !== "undefined" ? document.documentElement : null
+
+  function applyScale(next: ReaderScale) {
     setScale(next)
-    applyScale(next)
-    try {
-      window.localStorage.setItem(SCALE_KEY, next)
-    } catch {
-      // Private mode: the size still applies for this page view.
+    write(KEYS.scale, next)
+    if (root) root.dataset.readerScale = next
+  }
+
+  function applyWidth(next: ReaderWidth) {
+    setWidth(next)
+    write(KEYS.width, next)
+    if (root) root.dataset.readerWidth = next
+  }
+
+  function applyTheme(next: ReaderTheme) {
+    setTheme(next)
+    write(KEYS.theme, next)
+    if (root) root.dataset.readerTheme = next
+  }
+
+  function toggleSpoilers() {
+    const next = !spoilersOpen
+    setSpoilersOpen(next)
+    for (const details of document.querySelectorAll<HTMLDetailsElement>("details[data-spoiler]")) {
+      details.open = next
     }
   }
 
-  const copy = async () => {
+  async function copy() {
     try {
       await navigator.clipboard.writeText(url)
       setCopied(true)
@@ -55,56 +100,97 @@ export function ReaderTools({ url, title }: { url: string; title: string }) {
     }
   }
 
-  const share = async () => {
+  async function share() {
     if (typeof navigator.share === "function") {
       try {
         await navigator.share({ title, url })
         return
       } catch {
-        // The reader dismissed the sheet: fall through to copying instead of
-        // showing an error for an action they chose to cancel.
+        // The reader dismissed the sheet; fall through to copying.
       }
     }
     await copy()
   }
 
+  const button =
+    "inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+  const group = "inline-flex items-center gap-0.5 rounded-lg border border-border p-0.5"
+  const chip = (active: boolean) =>
+    `rounded-md px-1.5 py-1 text-[11px] font-semibold ${active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`
+
   return (
-    <div className="flex flex-wrap items-center gap-2 print:hidden">
-      <button
-        type="button"
-        onClick={() => void share()}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted"
-      >
-        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2">
-          <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
-          <path d="M16 6l-4-4-4 4" />
-          <path d="M12 2v13" />
-        </svg>
+    <div className="mt-6 flex flex-wrap items-center gap-2 print:hidden" role="toolbar" aria-label="Reading tools">
+      <div className={group} role="group" aria-label="Text size">
+        {SCALES.map((value) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => applyScale(value)}
+            aria-pressed={scale === value}
+            aria-label={`Text size ${value.toUpperCase()}`}
+            className={chip(scale === value)}
+          >
+            {value.toUpperCase()}
+          </button>
+        ))}
+      </div>
+
+      <div className={group} role="group" aria-label="Column width">
+        {WIDTHS.map((value) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => applyWidth(value)}
+            aria-pressed={width === value}
+            aria-label={`${value} column`}
+            className={chip(width === value)}
+          >
+            {value === "compact" ? "Narrow" : value === "standard" ? "Normal" : "Wide"}
+          </button>
+        ))}
+      </div>
+
+      <div className={group} role="group" aria-label="Reading theme">
+        <button
+          type="button"
+          onClick={() => applyTheme(theme === "sepia" ? "site" : "sepia")}
+          aria-pressed={theme === "sepia"}
+          className={chip(theme === "sepia")}
+        >
+          Sepia
+        </button>
+      </div>
+
+      <button type="button" onClick={toggleSpoilers} aria-pressed={spoilersOpen} className={button}>
+        {spoilersOpen ? "Hide spoilers" : "Reveal all spoilers"}
+      </button>
+
+      <button type="button" onClick={() => void share()} className={button}>
         {copied ? "Link copied" : "Share"}
       </button>
-      <button
-        type="button"
-        onClick={cycleScale}
-        aria-label={`Text size: ${scale}. Click to change.`}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted"
-      >
-        <span aria-hidden="true" className="font-semibold">
-          A<span className="text-[10px]">A</span>
-        </span>
-        Text size
+
+      <button type="button" onClick={() => void copy()} className={button} aria-label="Copy link to this article">
+        Copy link
       </button>
-      <button
-        type="button"
-        onClick={() => window.print()}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted"
-      >
-        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2">
-          <path d="M6 9V2h12v7" />
-          <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
-          <path d="M6 14h12v8H6z" />
-        </svg>
+
+      <button type="button" onClick={() => window.print()} className={button}>
         Print
       </button>
     </div>
   )
 }
+
+/**
+ * Applies the saved preferences BEFORE paint.
+ *
+ * Inlined in the article page's <head> through a <script> with the values
+ * hard-coded from the same keys. Without this, a reader who chose XL sees the
+ * standard size for one frame and then a reflow, which is exactly the layout
+ * shift the brief forbids.
+ */
+export const READER_PREFERENCES_SCRIPT = `(function(){try{
+var d=document.documentElement;
+var s=localStorage.getItem("${KEYS.scale}");if(s)d.dataset.readerScale=s;
+var w=localStorage.getItem("${KEYS.width}");if(w)d.dataset.readerWidth=w;
+var t=localStorage.getItem("${KEYS.theme}");if(t)d.dataset.readerTheme=t;
+}catch(e){}})();`
