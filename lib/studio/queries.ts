@@ -28,6 +28,11 @@ export type SubmissionStatus =
   | "submitted"
   | "changes_requested"
   | "approved"
+  // Prompt 54 Part 4: the workflow's own states.
+  | "scheduled"
+  | "published"
+  | "archived"
+  | "publish_failed"
   | "rejected"
   | "withdrawn"
   | "unpublished"
@@ -236,6 +241,8 @@ export type ArticleRow = {
   postSlug: string | null
   category: string | null
   hasJson: boolean
+  /** 4.8: when a scheduled piece goes live. Null for everything else. */
+  scheduledFor: string | null
 }
 
 export type ArticleFilters = {
@@ -261,6 +268,7 @@ export async function listArticles(
     WITH mine AS (
       SELECT s.id, s.title, s.status, s.word_count, s.updated_at, s.submitted_at,
              s.reviewed_at, s.editor_note, s.post_id, s.category,
+             s.scheduled_for,
              p.slug AS post_slug
         FROM contributor_submissions s
         LEFT JOIN posts p ON p.id = s.post_id
@@ -288,6 +296,7 @@ export async function listArticles(
     post_id: number | null
     post_slug: string | null
     category: string | null
+    scheduled_for: string | null
     total: number
   }>
 
@@ -309,6 +318,7 @@ export async function listArticles(
       postSlug: row.post_slug,
       category: row.category,
       hasJson: false,
+      scheduledFor: row.scheduled_for ?? null,
     })),
   }
 }

@@ -3,11 +3,15 @@ import Image from "next/image"
 import Link from "next/link"
 import { notFound, permanentRedirect } from "next/navigation"
 import {
+  Zap,
   ArrowLeft,
   Calendar,
   Timer,
   ChartNoAxesColumn,
 } from "lucide-react"
+import { isBreaking } from "@/lib/post-meta"
+import { speculationRulesJson } from "@/lib/speculation"
+import { buildArticleJsonLd } from "@/lib/studio/structured-data"
 import { SiteHeader } from "@/components/site-header"
 import { SiteFooter } from "@/components/site-footer"
 import { AaaWideBanner } from "@/components/ads/aaa-wide-banner"
@@ -24,7 +28,10 @@ import { ReportError } from "@/components/blog/report-error"
 import { listPostUpdates } from "@/lib/studio/corrections"
 import { isPubliclyVisible } from "@/lib/studio/workflow"
 import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
-import { StudioRenderer, extractHeadings, type StudioDocument } from "@/components/studio/render/document"
+import { StudioRenderer, extractHeadings, extractInfoboxes, type StudioDocument } from "@/components/studio/render/document"
+import { InfoboxCard } from "@/components/studio/render/infobox-card"
+import { MentionedList } from "@/components/studio/render/mentioned-list"
+import { cloudinaryBlurUrl, mediaAssetForUrl } from "@/lib/studio/media-assets"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { mentionedEntityIds } from "@/lib/studio/mentions"
 import { entityLinkMap, entitiesForPost, relatedPostsByEntity } from "@/lib/entities/queries"
@@ -37,7 +44,7 @@ import { ContributorMarkdown } from "@/components/contributors/contributor-markd
 import { getContributorById } from "@/lib/contributors/repo"
 import { logOnce } from "@/lib/log-once"
 import { planInArticleAds, splitAtBoundaries } from "@/lib/studio/ad-placement"
-import { ReaderTools } from "@/components/studio/render/reader-tools"
+import { ReaderTools, READER_PREFERENCES_SCRIPT } from "@/components/studio/render/reader-tools"
 import { ShareOnSelect } from "@/components/blog/share-on-select"
 import {
   formatDate,
@@ -152,6 +159,14 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
         planInArticleAds(studioDoc as never),
       )
     : []
+  // Part 2.1: the rail's infoboxes come from the document itself, and the
+  // cover's alt text, credit and blur placeholder come from the media library
+  // (one indexed lookup, only when the post actually has a cover).
+  const infoboxes = studioDoc ? extractInfoboxes(studioDoc) : []
+  const coverAsset = post.cover_image ? await mediaAssetForUrl(post.cover_image) : null
+  const coverAlt = (post.cover_alt ?? "").trim() || coverAsset?.alt?.trim() || post.title
+  const coverCredit = (post.cover_credit ?? "").trim() || coverAsset?.credit?.trim() || ""
+  const coverBlur = post.cover_image ? cloudinaryBlurUrl(post.cover_image) : null
   const contributor = post.contributor_id ? await getContributorById(post.contributor_id) : null
   const authorUrl = contributor ? `https://otakunaija.name.ng/authors/${contributor.slug}` : "https://otakunaija.name.ng"
 
@@ -179,6 +194,10 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
       {/* One extra request, and only on contributor posts: the qualified-view
           history Phase 2 will pay from. Legacy posts add no request at all. */}
       {isContributorPost ? <QualifiedViewBeacon postId={post.id} /> : null}
+
+      {/* Part 2.5: the saved reading preferences are applied before paint, so a
+          reader who chose XL never sees a standard-size flash and a reflow. */}
+      <script dangerouslySetInnerHTML={{ __html: READER_PREFERENCES_SCRIPT }} />
 
       <script
         type="application/ld+json"
@@ -209,93 +228,30 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                   }
                 ]
               },
-              {
-                "@type": "BlogPosting",
-                "headline": post.title,
-                "description": post.excerpt,
-                "image": getCoverImage(post, 1200, 630),
-                "datePublished": post.published_at,
-                "dateModified": post.last_modified_at ?? post.published_at,
-                // Part 3.2: the log is what makes dateModified truthful.
-                ...(corrections.length
-                  ? {
-                      "correction": corrections.map((entry) => ({
-                        "@type": "CorrectionComment",
-                        "dateCreated": entry.createdAt.toISOString(),
-                        "text": entry.summary ?? entry.bodyText.slice(0, 300),
-                      })),
-                    }
-                  : {}),
-                "author": {
-                  "@type": "Person",
-                  "name": post.author,
-                  ...(contributor
-                    ? {
-                        "url": authorUrl,
-                        ...(contributor.avatar_url ? { "image": contributor.avatar_url } : {}),
-                      }
-                    : { "url": authorUrl })
-                },
-                "publisher": {
-                  "@type": "Organization",
-                  "name": "OtakuNaija",
-                  "logo": {
-                    "@type": "ImageObject",
-                    "url": "https://otakunaija.name.ng/android-chrome-512x512.png"
-                  }
-                }
-              },
-              // Auto-published news posts cite the original report and stay
-              // canonical on our own URL.
-              ...(post.source_url
-                ? [{
-                    "@type": "NewsArticle",
-                    "headline": post.title,
-                    "description": post.excerpt,
-                    "image": [getCoverImage(post, 1200, 630)],
-                    "datePublished": post.published_at,
-                    "dateModified": post.last_modified_at ?? post.published_at,
-                    "articleSection": post.category,
-                    "keywords": (post.tags ?? []).join(", "),
-                    "url": `https://otakunaija.name.ng/blog/${post.slug}`,
-                    "mainEntityOfPage": { "@type": "WebPage", "@id": `https://otakunaija.name.ng/blog/${post.slug}` },
-                    "isBasedOn": post.source_url,
-                    "citation": post.source_url,
-                    "author": { "@type": "Organization", "name": post.author },
-                    "publisher": {
-                      "@type": "Organization",
-                      "name": "OtakuNaija",
-                      "logo": {
-                        "@type": "ImageObject",
-                        "url": "https://otakunaija.name.ng/android-chrome-512x512.png"
-                      }
-                    }
-                  }]
-                : [])
+              // Part 2.2: one builder, tested against schema.org's shape.
+              buildArticleJsonLd({
+                post,
+                coverUrl: getCoverImage(post, 1200, 630),
+                authorUrl,
+                authorAvatar: contributor?.avatar_url ?? null,
+                entities: mentioned,
+                corrections,
+                studioAuthored: Boolean(studioDoc),
+              }),
             ]
           })
         }}
       />
 
-      {/* Prompt 54 Part 2.8. Prerender-on-hover for the related links only:
-          no request on load, and a slow connection can opt out through the
-          browser's own heuristics (eagerness: moderate). */}
+      {/* Prompt 54 Part 2.8: PREFETCH, never prerender.
+          Prerendering runs the target page's scripts, which would fire the view
+          counter and load the ads of an article the reader never opened. A
+          prefetch only warms the document, so the next tap is instant and
+          nothing is counted. Same-origin articles only; the exclusion list is
+          in lib/speculation.ts and tested. */}
       <script
         type="speculationrules"
-        dangerouslySetInnerHTML={{
-          __html: JSON.stringify({
-            prerender: [
-              {
-                source: "document",
-                // Any article link on this page: the related cards, the
-                // subject links, the tag pages. Hovering one is the strongest
-                // signal we get, and it costs nothing until then.
-                where: { href_matches: "/blog/*" },
-                eagerness: "moderate",
-              },
-            ],
-          }),
-        }}
+        dangerouslySetInnerHTML={{ __html: speculationRulesJson() }}
       />
 
       <main id="article-body" className="flex-1">
@@ -322,9 +278,17 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 </Link>
               </div>
 
-              <h1 className="mt-3 font-display text-2xl md:text-3xl font-bold leading-tight tracking-tight text-balance">
-                {post.title}
-              </h1>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <h1 className="font-display text-2xl md:text-3xl font-bold leading-tight tracking-tight text-balance">
+                  {post.title}
+                </h1>
+                {/* Prompt 54 Part 4.5: six hours of "Breaking", then it stops. */}
+                {isBreaking(post.breaking_until) ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-destructive px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-destructive-foreground">
+                    <Zap className="h-3 w-3" aria-hidden="true" /> Breaking
+                  </span>
+                ) : null}
+              </div>
 
               <ExpandableExcerpt excerpt={post.excerpt} />
 
@@ -421,45 +385,44 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 </Link>
               </div>
 
-              <div className="relative mt-8 aspect-[16/9] w-full overflow-hidden rounded-xl border border-border bg-muted">
-                <Image
-                  src={getCoverImage(post, 1400, 800)}
-                  alt={post.title}
-                  fill
-                  priority
-                  className="object-cover"
-                  sizes="(min-width: 1024px) 800px, 100vw"
-                />
-              </div>
-
-              {relatedBySubject.length > 0 ? (
-                <section aria-labelledby="more-on-subject" className="mt-8">
-                  <h2 id="more-on-subject" className="font-display text-lg font-semibold">
-                    More about the same subjects
-                  </h2>
-                  <ul className="mt-3 divide-y divide-border/60">
-                    {relatedBySubject.map((item) => (
-                      <li key={item.id} className="py-2">
-                        <Link href={`/blog/${item.slug}`} className="font-medium hover:underline">
-                          {item.title}
-                        </Link>
-                        <p className="text-xs text-muted-foreground">
-                          {item.category} · shares {item.shared} {item.shared === 1 ? "subject" : "subjects"}
-                        </p>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
+              {/* Part 2: the cover's own alt text and credit, and a blur
+                  placeholder from the media library so the slot is never an
+                  empty grey box on a slow connection. */}
+              <figure className="mt-8">
+                <div className="relative aspect-[16/9] w-full overflow-hidden rounded-xl border border-border bg-muted">
+                  <Image
+                    src={getCoverImage(post, 1400, 800)}
+                    alt={coverAlt}
+                    fill
+                    priority
+                    placeholder={coverBlur ? "blur" : "empty"}
+                    blurDataURL={coverBlur ?? undefined}
+                    className="object-cover"
+                    sizes="(min-width: 1024px) 760px, 100vw"
+                  />
+                </div>
+                {coverCredit ? (
+                  <figcaption className="mt-2 text-[11px] text-muted-foreground">{coverCredit}</figcaption>
+                ) : null}
+              </figure>
 
               {/* Part 3.2: the corrections box opens the article, before the body. */}
               <PostUpdates updates={postUpdates} />
+
+              {/* Part 2.1: below 1024px the infobox is a collapsible card at
+                  the top of the body; the desktop copy lives in the rail. */}
+              {infoboxes.length > 0 ? (
+                <div className="mt-8 lg:hidden print:hidden">
+                  <InfoboxCard boxes={infoboxes} collapsible />
+                </div>
+              ) : null}
 
               {studioDoc ? (
                 <div className="mt-8 xl:grid xl:grid-cols-[200px_minmax(0,1fr)] xl:gap-10">
                   <ArticleToc headings={studioHeadings} />
                   <div>
-                    <ReadingProgress />
+                    {/* Under two minutes there is nothing to track. */}
+                    {post.read_time >= 2 ? <ReadingProgress /> : null}
                     {mentioned.length > 0 ? <MentionCardsLazy /> : null}
                     <div
                       id="studio-article-body"
@@ -473,6 +436,11 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                           <StudioRenderer
                             doc={{ type: "doc", content: segment as never }}
                             entities={mentionMap}
+                            /* Part 2.1/2.2: the rail owns the infoboxes and the
+                               margin, so the body neither redraws them nor puts
+                               sidenotes in the strip the rail needs. */
+                            hoistInfobox={infoboxes.length > 0}
+                            citationMode={infoboxes.length > 0 ? "popover" : "sidenote"}
                           />
                           {index < studioSegments.length - 1 ? (
                             <div className="not-prose my-8">
@@ -489,7 +457,10 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                   </div>
                 </div>
               ) : (
-                <div className="mt-8 prose-anime prose prose-invert max-w-none prose-sm md:prose-base">
+                <div
+                  data-legacy-article
+                  className="mt-8 prose-anime prose prose-invert max-w-none prose-sm md:prose-base"
+                >
 
                   {paragraphs.map((paragraph, index) => (
                     <div key={index}>
@@ -510,6 +481,26 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
 
                 </div>
               )}
+
+              {relatedBySubject.length > 0 ? (
+                <section aria-labelledby="more-on-subject" className="mt-10">
+                  <h2 id="more-on-subject" className="font-display text-lg font-semibold">
+                    More about the same subjects
+                  </h2>
+                  <ul className="mt-3 divide-y divide-border/60">
+                    {relatedBySubject.map((item) => (
+                      <li key={item.id} className="py-2">
+                        <Link href={`/blog/${item.slug}`} className="font-medium hover:underline">
+                          {item.title}
+                        </Link>
+                        <p className="text-xs text-muted-foreground">
+                          {item.category} · shares {item.shared} {item.shared === 1 ? "subject" : "subjects"}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
 
               {post.source_url ? (
                 <div className="mt-8 rounded-xl border border-border bg-muted/20 px-4 py-3 text-sm">
@@ -547,33 +538,18 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
               {/* Part 3: the dated corrections log, then the reader's report link. */}
               <ReportError slug={post.slug} />
 
-              <div className="mt-10">
+              <div className="cv-auto-short mt-10">
                 <NewsletterForm />
               </div>
 
               {mentioned.length > 0 ? (
-                <section aria-labelledby="mentioned-heading" className="mt-10 rounded-xl border border-border bg-card/40 p-4">
-                  <h2 id="mentioned-heading" className="font-display text-sm font-semibold uppercase tracking-wider text-foreground/70">
-                    Mentioned in this article
-                  </h2>
-                  <ul className="mt-3 flex flex-wrap gap-2">
-                    {mentioned.map((entity) => (
-                      <li key={entity.id}>
-                        <Link
-                          href={`/topics/${entity.type}/${entity.slug}`}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-sm hover:bg-muted"
-                        >
-                          <span className="text-xs text-muted-foreground">{ENTITY_TYPE_LABELS[entity.type]}</span>
-                          {entity.name}
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
+                <div className="lg:hidden print:hidden">
+                  <MentionedList entities={mentioned} />
+                </div>
               ) : null}
 
               {related.length > 0 ? (
-                <section className="mt-14">
+                <section className="cv-auto mt-14">
                   <h2 className="font-display text-2xl md:text-3xl font-bold">Related articles</h2>
                   <div className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
                     {related.map((p) => (
@@ -583,13 +559,45 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 </section>
               ) : null}
 
+              {/* Part 2.9: the printed copy carries its own provenance, since a
+                  sheet of paper has no address bar. Hidden on screen. */}
+              <div className="print-footer hidden">
+                <p>
+                  <strong>{post.title}</strong> by {post.author}
+                </p>
+                <p>
+                  Published {formatDate(post.published_at)}
+                  {post.last_modified_at ? ` · updated ${formatDate(post.last_modified_at)}` : ""}
+                </p>
+                <p>https://otakunaija.name.ng/blog/{post.slug}</p>
+                {coverCredit ? <p>Cover: {coverCredit}</p> : null}
+                <p>© OtakuNaija. Printed for personal reading.</p>
+              </div>
+
               {/* Comment System */}
-              <CommentsSection postSlug={post.slug} />
+              <div className="cv-auto">
+                <CommentsSection postSlug={post.slug} />
+              </div>
             </article>
 
             <AaaWideBanner />
 
-            <Sidebar recent={recent} trending={trending} showAnnotationPanel showCommunityPoll />
+            {/* Part 2.1: at >=1024px the right rail holds the infobox and
+                "Mentioned in this article" above the existing recent/trending
+                column, which stays exactly where it was. */}
+            <div className="min-w-0 space-y-6">
+              {infoboxes.length > 0 ? (
+                <div className="hidden lg:block lg:sticky lg:top-24 print:hidden">
+                  <InfoboxCard boxes={infoboxes} />
+                </div>
+              ) : null}
+              {mentioned.length > 0 ? (
+                <div className="hidden lg:block print:hidden">
+                  <MentionedList entities={mentioned} compact />
+                </div>
+              ) : null}
+              <Sidebar recent={recent} trending={trending} showAnnotationPanel showCommunityPoll />
+            </div>
           </div>
         </div>
       </main>
