@@ -22,6 +22,7 @@ import { resolveReadTime, countWords } from "@/lib/studio/read-time"
 import { pickUniqueSlug, slugifyTitle } from "@/lib/news/slug"
 import { sanitizeContributorMarkdown } from "./markdown"
 import { publishDocument } from "@/lib/studio/publish-document"
+import { dispatchPostEvent } from "@/lib/studio/webhooks"
 import { allowedImageHosts } from "./images"
 import type { SubmissionRow } from "./repo"
 
@@ -101,6 +102,14 @@ export async function approveAndPublish(input: PublishInput): Promise<PublishOut
   } else {
     await syncMentions("post", result.postId, []).catch((error) => logOnce("mentions", error))
   }
+  void dispatchPostEvent({
+    event: "post.published",
+    postId: result.postId,
+    slug: result.slug,
+    title,
+    url: `${(process.env.NEXT_PUBLIC_SITE_URL ?? "https://otakunaija.name.ng").replace(/\/$/, "")}/blog/${result.slug}`,
+    occurredAt: new Date().toISOString(),
+  })
   return { ok: true, postId: result.postId, slug: result.slug, submissionId: submission.id }
 }
 

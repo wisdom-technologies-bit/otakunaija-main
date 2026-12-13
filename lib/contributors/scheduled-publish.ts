@@ -13,6 +13,7 @@ import { sql } from "@/lib/db"
 import { logOnce } from "@/lib/log-once"
 import { checkMentions, syncMentions } from "@/lib/studio/mentions"
 import { publishDocument } from "@/lib/studio/publish-document"
+import { dispatchPostEvent } from "@/lib/studio/webhooks"
 
 export type ScheduledPublishOutcome =
   | { ok: true; postId: number; slug: string }
@@ -85,5 +86,13 @@ export async function publishScheduledSubmission(
 
   // Revalidation belongs to the caller: this also runs from the cron route and
   // from tests, where there is no request store to revalidate.
+  void dispatchPostEvent({
+    event: "post.published",
+    postId: result.postId,
+    slug: result.slug,
+    title: submission.title ?? "Untitled",
+    url: `${(process.env.NEXT_PUBLIC_SITE_URL ?? "https://otakunaija.name.ng").replace(/\/$/, "")}/blog/${result.slug}`,
+    occurredAt: new Date().toISOString(),
+  })
   return { ok: true, postId: result.postId, slug: result.slug }
 }

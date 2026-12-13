@@ -417,3 +417,27 @@ CREATE INDEX IF NOT EXISTS posts_live_breaking_idx
 --      AND column_name IN ('archived_at','archive_reason');    -- expect 2 rows
 --   SELECT pg_get_constraintdef(oid) FROM pg_constraint
 --    WHERE conname='contributor_submissions_status_check';     -- expect 'scheduled'
+
+-- ============================================================
+-- 13. Outbound webhooks (Part 4.5)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS webhook_endpoints (
+  id serial PRIMARY KEY,
+  url text NOT NULL,
+  secret text NOT NULL,
+  events text[],
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id serial PRIMARY KEY,
+  endpoint_id integer NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
+  event text NOT NULL,
+  status text NOT NULL,
+  attempts integer NOT NULL DEFAULT 1,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS webhook_deliveries_endpoint_idx ON webhook_deliveries (endpoint_id, created_at DESC);

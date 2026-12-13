@@ -1,0 +1,4 @@
+
+-- Part 4.5
+DROP TABLE IF EXISTS webhook_deliveries;
+DROP TABLE IF EXISTS webhook_endpoints;

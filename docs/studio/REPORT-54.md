@@ -118,7 +118,8 @@ short version:
 | 4.3 the date/time/timezone picker in the review screen, with a live UTC preview | done-unit-only — built in `components/admin/workflow-panel.tsx`, typechecked and in the production build; NOT driven, because this sandbox has no Playwright browser binary (`browserType.launch: Executable doesn't exist`) | `components/admin/workflow-panel.tsx:1` |
 | 4.3 embargo controls in the same panel (set with a note, lift with a reason) | done-unit-only — same reason | `components/admin/workflow-panel.tsx:1` |
 | 4.5 breaking publish, six-hour badge stamp, mentions synced | partly — action and data path exist; there is no button and no badge rendered on the card or article | `app/actions/schedule.ts` (`publishBreakingAction`) |
-| 4.5 webhooks | **not done** | — |
+| 4.5 outbound webhooks: https-only, HMAC over `${timestamp}.${body}`, constant-time check, four attempts with backoff, delivery log, `post.published` wired from both publish paths, silent when the table is absent | done-unit-only — 6 unit tests on signing, tampering, replay and backoff; the delivery itself was not exercised against a live endpoint | `lib/studio/webhooks.ts:1`, `tests/studio/webhooks.test.ts`, `docs/sql/reader-54.sql` §13 |
+| 4.5 `/admin/webhooks` screen | **not done** — the endpoints are managed in SQL for now | — |
 | 4.4 **one `publishDocument()` is the only writer of `posts`** — approval, manual publish and the clock all go through it | done-browser-verified | `lib/studio/publish-document.ts:88`; callers `lib/contributors/publish.ts:54`, `lib/contributors/scheduled-publish.ts:34` |
 | 4.4 idempotent: a second call for the same document writes nothing | done-browser-verified | cron run twice: `{"due":1,"published":[{"id":486}]}` then `{"due":0,"published":[]}`; `posts` count stayed 1 |
 | 4.4 publishes with the real publish time, not the scheduled time | done-browser-verified | `publish-document.ts` (`published_at = now`) |
