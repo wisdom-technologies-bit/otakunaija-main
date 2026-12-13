@@ -30,6 +30,10 @@ type DueRow = {
   tags: string[] | null
   display_name: string | null
   read_time_override: number | null
+  cover_alt: string | null
+  cover_credit: string | null
+  seo_title: string | null
+  seo_description: string | null
 }
 
 export async function publishScheduledSubmission(
@@ -40,7 +44,8 @@ export async function publishScheduledSubmission(
 
   const found = (await sql`
     SELECT s.id, s.title, s.slug, s.excerpt, s.content_md, s.content_json,
-           s.category, s.tags, s.read_time_override, c.display_name
+           s.category, s.tags, s.read_time_override, c.display_name,
+           s.cover_alt, s.cover_credit, s.seo_title, s.seo_description
       FROM contributor_submissions s
       LEFT JOIN contributors c ON c.id = s.contributor_id
      WHERE s.id = ${submissionId}::int
@@ -67,6 +72,11 @@ export async function publishScheduledSubmission(
       tags: submission.tags ?? [],
       author: submission.display_name || "OtakuNaija Staff",
       readTime: Number(submission.read_time_override ?? 3),
+      contentJson: submission.content_json ?? null,
+      coverAlt: submission.cover_alt ?? null,
+      coverCredit: submission.cover_credit ?? null,
+      seoTitle: submission.seo_title ?? null,
+      seoDescription: submission.seo_description ?? null,
     },
     actorType: "system",
     actorName: "publish-due",

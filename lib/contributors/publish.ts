@@ -22,6 +22,8 @@ import { resolveReadTime, countWords } from "@/lib/studio/read-time"
 import { pickUniqueSlug, slugifyTitle } from "@/lib/news/slug"
 import { sanitizeContributorMarkdown } from "./markdown"
 import { publishDocument } from "@/lib/studio/publish-document"
+import { archivePost } from "@/lib/studio/archive"
+import { notifyContributor } from "@/lib/studio/notifications"
 import { dispatchPostEvent } from "@/lib/studio/webhooks"
 import { allowedImageHosts } from "./images"
 import type { SubmissionRow } from "./repo"
@@ -81,6 +83,11 @@ export async function approveAndPublish(input: PublishInput): Promise<PublishOut
       author: contributorDisplayName || "OtakuNaija Staff",
       readTime,
       editorNote: edits.editorNote ?? submission.editor_note ?? null,
+      contentJson: submission.content_json ?? null,
+      coverAlt: submission.cover_alt ?? null,
+      coverCredit: submission.cover_credit ?? null,
+      seoTitle: submission.seo_title ?? null,
+      seoDescription: submission.seo_description ?? null,
     },
     actorType: "admin",
     actorName: adminEmail,
@@ -168,63 +175,64 @@ export async function rejectSubmission(input: {
 }
 
 /**
- * Unpublish a live contributor post.
+ * Unpublish a live contributor post (prompt 54 Part 4.6).
  *
- * Uses the mechanism the site already has for removing a post: the row is
- * deleted. The submission is kept (status 'unpublished') so the article can be
- * published again, and its content is untouched.
+ * This used to delete the `posts` row outright, which threw the words away and
+ * left the old URL a bare 404. It now goes through the archive store: the
+ * document is copied, the row is removed, the slug is tombstoned, and the old
+ * address answers 410 Gone. The submission keeps its status history and the
+ * contributor is notified.
  */
 export async function unpublishContributorPost(input: {
   submissionId: number
   contributorId: number
   adminEmail: string
+  reason?: string | null
 }): Promise<{ ok: boolean; slug?: string }> {
-  const rows = (await sql`
-    WITH target AS (
-      SELECT id, post_id
-        FROM contributor_submissions
-       WHERE id = ${input.submissionId}
-         AND contributor_id = ${input.contributorId}
-         AND post_id IS NOT NULL
-         AND status = 'approved'
-    ), removed AS (
-      DELETE FROM posts p
-       USING target t
-       WHERE p.id = t.post_id
-         AND p.contributor_id = ${input.contributorId}
-      RETURNING p.id, p.slug
-    ), updated AS (
-      UPDATE contributor_submissions s
-         SET status = 'unpublished',
+  const target = (await sql`
+    SELECT post_id FROM contributor_submissions
+     WHERE id = ${input.submissionId}::int
+       AND contributor_id = ${input.contributorId}::int
+       AND post_id IS NOT NULL
+       AND status IN ('approved', 'published')
+     LIMIT 1
+  `) as unknown as { post_id: number }[]
+
+  const postId = target[0] ? Number(target[0].post_id) : null
+  if (!postId) return { ok: false }
+
+  const archived = await archivePost({
+    postId,
+    reason: input.reason ?? "Unpublished by an editor.",
+    archivedBy: input.adminEmail,
+  })
+  if (!archived.ok) return { ok: false }
+
+  await sql`
+    WITH updated AS (
+      UPDATE contributor_submissions
+         SET status = 'archived',
              post_id = NULL,
              reviewed_at = now(),
              reviewed_by = ${input.adminEmail}
-        FROM removed
-       WHERE s.id = ${input.submissionId}
-      RETURNING s.id
+       WHERE id = ${input.submissionId}::int
+         AND contributor_id = ${input.contributorId}::int
+      RETURNING id
     ), event AS (
       INSERT INTO contributor_submission_events (submission_id, actor_type, actor, action, detail)
-      SELECT ${input.submissionId}, 'admin', ${input.adminEmail}, 'unpublished',
-             jsonb_build_object('post_id', (SELECT id FROM removed), 'slug', (SELECT slug FROM removed))
-       WHERE EXISTS (SELECT 1 FROM updated)
+      SELECT id, 'admin', ${input.adminEmail}, 'archived',
+             jsonb_build_object('slug', ${archived.slug}::text)
+        FROM updated
     )
-    SELECT slug, id FROM removed
-  `) as unknown as { slug: string; id: number }[]
+    SELECT id FROM updated
+  `
 
-  if (rows.length === 0) return { ok: false }
+  await notifyContributor({
+    contributorId: input.contributorId,
+    kind: "published",
+    title: "Your article was taken down",
+    body: `An editor archived "${archived.slug}". The old address now answers 410 Gone. You can propose an edit if it should come back.`,
+  }).catch((error) => logOnce("unpublish-notify", error))
 
-  // The post row is gone, so its mentions must go too: entity pages and the
-  // related module read entity_mentions, and a stale row would keep listing an
-  // article that no longer exists.
-  const postId = Number(rows[0].id)
-  const affected = await sql`
-    SELECT DISTINCT entity_id FROM entity_mentions WHERE source_type = 'post' AND source_id = ${postId}
-  ` as unknown as { entity_id: number }[]
-  await syncMentions("post", postId, []).catch((error) => logOnce("mentions", error))
-  for (const row of affected) {
-    const entity = await getEntityById(Number(row.entity_id))
-    if (entity) for (const path of entityPaths(entity)) revalidatePath(path)
-  }
-
-  return { ok: true, slug: rows[0].slug }
+  return { ok: true, slug: archived.slug }
 }

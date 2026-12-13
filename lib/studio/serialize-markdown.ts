@@ -246,6 +246,32 @@ const nodes: Record<string, Ser> = {
     state.write(`[${label.replace(/\]/g, "\\]")}](${href})`)
   },
 
+  /**
+   * A before/after slider has no markdown equivalent. It projects as the two
+   * pictures with their labels and credits, so a feed reader sees both frames
+   * and the attribution even though the divider is gone.
+   */
+  imageCompare(state, node) {
+    const title = String(node.attrs.title ?? "")
+    if (title) {
+      state.write(`**${title}**`)
+      state.closeBlock(node)
+    }
+    for (const which of ["before", "after"] as const) {
+      const src = String(node.attrs[`${which}Src`] ?? "")
+      if (!src) continue
+      const label = String(node.attrs[`${which}Label`] ?? (which === "before" ? "Before" : "After"))
+      const alt = String(node.attrs[`${which}Alt`] ?? "")
+      state.write(`![${label}: ${alt}](${src})`)
+      state.closeBlock(node)
+      const credit = String(node.attrs[`${which}Credit`] ?? "")
+      if (credit) {
+        state.write(`*${label}: ${credit}*`)
+        state.closeBlock(node)
+      }
+    }
+  },
+
   citationsList(state, node) {
     const items = Array.isArray(node.attrs.items) ? (node.attrs.items as { label: string; url: string }[]) : []
     items.forEach((item, index) => {
@@ -269,9 +295,50 @@ const marks = {
     mixable: true,
     expelEnclosingWhitespace: true,
   },
+  // `ruby` has no mark spec on purpose: prosemirror-markdown marks only carry a
+  // static open/close string, and a reading is per-word. `flattenRuby` below
+  // writes "base (reading)" into the text before serialisation instead, which
+  // is the projection the brief asks for. The reverse direction is lossy (the
+  // parser cannot tell which half is the annotation) and documented in
+  // docs/studio/REPORT-54.md.
 }
 
 export const studioMarkdownSerializer = new MarkdownSerializer(nodes, marks)
+
+type JsonNodeLike = {
+  type?: string
+  attrs?: Record<string, unknown>
+  content?: JsonNodeLike[]
+  marks?: { type?: string; attrs?: Record<string, unknown> }[]
+  text?: string
+}
+
+/**
+ * Rewrites every ruby-marked text run as "base (reading)".
+ *
+ * Done on the JSON, not through a mark serializer, because a mark can only carry
+ * one static string and the reading differs per word. The result is plain text,
+ * so search, RSS and the newsletter all show the reading next to the word
+ * instead of dropping it.
+ */
+export function flattenRuby<T>(input: T): T {
+  const walk = (node: JsonNodeLike): JsonNodeLike => {
+    const out: JsonNodeLike = { ...node }
+    if (Array.isArray(node.content)) out.content = node.content.map(walk)
+    if (Array.isArray(node.marks)) {
+      const ruby = node.marks.find((mark) => mark.type === "ruby")
+      if (ruby) {
+        const reading = String(ruby.attrs?.reading ?? "").trim()
+        if (reading) out.text = `${node.text ?? ""} (${reading})`
+        const rest = node.marks.filter((mark) => mark.type !== "ruby")
+        if (rest.length > 0) out.marks = rest
+        else delete out.marks
+      }
+    }
+    return out
+  }
+  return walk(input as unknown as JsonNodeLike) as unknown as T
+}
 
 /** Canonical JSON -> derived markdown. */
 export function docToMarkdown(
@@ -279,7 +346,7 @@ export function docToMarkdown(
   options: MarkdownProjectionOptions = {},
 ): string {
   if (!doc) return ""
-  const node = studioSchema.nodeFromJSON(doc)
+  const node = studioSchema.nodeFromJSON(flattenRuby(doc))
   return studioMarkdownSerializer.serialize(node, { tightLists: true, ...options }).trim() + "\n"
 }
 

@@ -16,6 +16,8 @@ import { logOnce } from "@/lib/log-once"
 import { applyTransition } from "@/lib/studio/workflow-repo"
 import { isWorkflowStatus, type WorkflowStatus } from "@/lib/studio/workflow"
 import { publishScheduledSubmission } from "@/lib/contributors/scheduled-publish"
+import { archivePost, restoreFromArchive } from "@/lib/studio/archive"
+import { revalidatePostSurfaces } from "@/lib/studio/revalidate"
 
 export type LifecycleResult = { ok: true; message: string } | { ok: false; error: string }
 
@@ -70,8 +72,7 @@ export async function transitionSubmissionAction(input: {
             : "The article could not be published just now.",
       }
     }
-    revalidatePath(`/blog/${outcome.slug}`)
-    revalidatePath("/blog")
+    revalidatePostSurfaces({ slug: outcome.slug })
   }
 
   revalidateSubmissionSurfaces(submissionId)
@@ -79,76 +80,57 @@ export async function transitionSubmissionAction(input: {
 }
 
 /**
- * 4.6: archive a live article. The row stays (so it can be restored and so the
- * slug is remembered); the URL stops serving it because every public query and
- * the reader page filter on archived_at.
+ * 4.6: archive a live article.
+ *
+ * The row is COPIED to the archive store and then DELETED from `posts`, so no
+ * public query can return it whatever it forgets to filter, the words are still
+ * there for an editor, and the slug is tombstoned so a future article cannot
+ * quietly inherit an address readers already shared. The old URL answers 410
+ * Gone (or a 301 when a replacement was chosen) from the middleware.
  */
-export async function archivePostAction(input: { postId: number; reason?: string }): Promise<LifecycleResult> {
-  await requireAdminSession()
+export async function archivePostAction(input: {
+  postId: number
+  reason?: string
+  replacedBy?: string
+}): Promise<LifecycleResult> {
+  const session = await requireAdminSession()
   const postId = Number(input.postId)
   if (!Number.isInteger(postId) || postId <= 0) return { ok: false, error: "Unknown article." }
   const reason = (input.reason ?? "").trim().slice(0, 300) || null
+  const replacedBy = (input.replacedBy ?? "").trim().slice(0, 200) || null
 
-  const rows = await sql`
-    UPDATE posts
-       SET archived_at = now(),
-           archive_reason = ${reason}::text
-     WHERE id = ${postId}::int
-       AND archived_at IS NULL
-     RETURNING id, slug
-  `
-  const row = rows[0]
-  if (!row) return { ok: false, error: "That article is already archived, or no longer exists." }
+  const result = await archivePost({ postId, reason, archivedBy: session.email ?? null, replacedBy })
+  if (!result.ok) return { ok: false, error: "That article no longer exists." }
 
-  // Remember the address. A later article must not inherit it silently.
+  // A contributor keeps the record of their article and is told it came down.
   try {
     await sql`
-      INSERT INTO post_slug_tombstones (slug, post_id, reason)
-      VALUES (${String(row.slug)}::text, ${postId}::int, ${reason}::text)
-      ON CONFLICT (slug) DO UPDATE
-        SET post_id = EXCLUDED.post_id,
-            archived_at = now(),
-            reason = EXCLUDED.reason
+      UPDATE contributor_submissions
+         SET status = 'archived', post_id = NULL
+       WHERE post_id = ${postId}::int
     `
   } catch (error) {
-    logOnce("archive-tombstone", error)
+    logOnce("archive-submission", error)
   }
 
-  revalidatePath(`/blog/${row.slug}`)
-  revalidatePath("/blog")
-  revalidatePath("/sitemap.xml")
-  revalidatePath("/rss.xml")
-  revalidatePath("/admin/posts")
-  return { ok: true, message: "Archived. The URL no longer serves the article." }
+  return {
+    ok: true,
+    message: replacedBy
+      ? `Archived. The old address now redirects to /blog/${replacedBy}.`
+      : "Archived. The old address answers 410 Gone.",
+  }
 }
 
-/** 4.6, the other direction: restore an archived article to the public site. */
-export async function restorePostAction(input: { postId: number }): Promise<LifecycleResult> {
+/** 4.6, the other direction: unarchive, as a DRAFT (never straight to published). */
+export async function restorePostAction(input: { postId?: number; slug?: string }): Promise<LifecycleResult> {
   await requireAdminSession()
-  const postId = Number(input.postId)
-  if (!Number.isInteger(postId) || postId <= 0) return { ok: false, error: "Unknown article." }
-
-  const rows = await sql`
-    UPDATE posts
-       SET archived_at = NULL,
-           archive_reason = NULL
-     WHERE id = ${postId}::int
-       AND archived_at IS NOT NULL
-     RETURNING id, slug
-  `
-  const row = rows[0]
-  if (!row) return { ok: false, error: "That article is not archived." }
-
-  try {
-    await sql`DELETE FROM post_slug_tombstones WHERE slug = ${String(row.slug)}::text`
-  } catch (error) {
-    logOnce("restore-tombstone", error)
+  const result = await restoreFromArchive({
+    archiveId: Number.isInteger(input.postId) ? Number(input.postId) : undefined,
+    slug: input.slug,
+  })
+  if (!result.ok) return { ok: false, error: "That article is not in the archive." }
+  return {
+    ok: true,
+    message: `Restored as a draft: ${result.title}. Open it from the review screen to publish again.`,
   }
-
-  revalidatePath(`/blog/${row.slug}`)
-  revalidatePath("/blog")
-  revalidatePath("/sitemap.xml")
-  revalidatePath("/rss.xml")
-  revalidatePath("/admin/posts")
-  return { ok: true, message: "Restored." }
 }

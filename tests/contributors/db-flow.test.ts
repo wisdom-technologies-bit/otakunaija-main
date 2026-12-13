@@ -394,8 +394,26 @@ describe.skipIf(!HAS_DB)("contributor DB flow (real Postgres)", () => {
     const after = (await sql`SELECT id FROM posts WHERE id = ${posts[0].id}`) as unknown as { id: number }[]
     expect(after).toHaveLength(0)
 
+    // Prompt 54 Part 4.6: the words are not thrown away. The document is in the
+    // archive store, the slug is tombstoned, and the submission says archived.
+    const archived = (await sql`
+      SELECT slug, title, content FROM post_archive WHERE post_id = ${posts[0].id} ORDER BY id DESC LIMIT 1
+    `) as unknown as { slug: string; title: string; content: string }[]
+    expect(archived).toHaveLength(1)
+    expect(archived[0].title.length).toBeGreaterThan(0)
+
+    const tombstones = (await sql`
+      SELECT slug FROM post_slug_tombstones WHERE post_id = ${posts[0].id}
+    `) as unknown as { slug: string }[]
+    expect(tombstones.map((row) => row.slug)).toContain(archived[0].slug)
+
+    const status = (await sql`
+      SELECT status FROM contributor_submissions WHERE id = ${subs[0].id}
+    `) as unknown as { status: string }[]
+    expect(status[0].status).toBe("archived")
+
     const events = await listSubmissionEvents(subs[0].id)
-    expect(events.some((e) => e.action === "unpublished")).toBe(true)
+    expect(events.some((e) => e.action === "archived")).toBe(true)
   })
 
   it("inserts a notification", async () => {

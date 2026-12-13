@@ -199,6 +199,18 @@ ALTER TABLE contributor_submissions ADD COLUMN IF NOT EXISTS seo_description tex
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS last_modified_at timestamptz;
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS breaking_until   timestamptz;
 
+-- The cover's own alt text and credit (Part 2: "use the cover's real alt and
+-- credit"). Before this the editor collected the alt text, the checks required
+-- it, and the reader then used the article TITLE as the alt and showed no
+-- credit at all. Both are nullable: an old post falls back to today's
+-- behaviour, and nothing has to be backfilled.
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS cover_alt    text;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS cover_credit text;
+
+-- The submission keeps the alt text the writer typed, so publishing can copy it
+-- across instead of guessing from the title.
+ALTER TABLE contributor_submissions ADD COLUMN IF NOT EXISTS cover_alt text;
+
 CREATE INDEX IF NOT EXISTS posts_breaking_idx
   ON posts (breaking_until)
   WHERE breaking_until IS NOT NULL;
@@ -297,12 +309,50 @@ CREATE INDEX IF NOT EXISTS posts_live_idx
   ON posts (published_at DESC)
   WHERE archived_at IS NULL;
 
+-- The archive store (Part 4.6). Archiving REMOVES the row from `posts` (a
+-- published-only table), so the full document is copied here first: nothing an
+-- editor wrote is ever lost, and "unarchive" restores the words rather than
+-- pretending they were never taken down.
+CREATE TABLE IF NOT EXISTS post_archive (
+  id              bigserial    PRIMARY KEY,
+  post_id         integer      NOT NULL,
+  slug            text         NOT NULL,
+  title           text         NOT NULL,
+  excerpt         text         NOT NULL DEFAULT '',
+  content         text         NOT NULL DEFAULT '',
+  content_json    jsonb,
+  cover_image     text,
+  cover_alt       text,
+  cover_credit    text,
+  category        text         NOT NULL DEFAULT 'News',
+  author          text         NOT NULL DEFAULT 'OtakuNaija Team',
+  tags            text[],
+  read_time       integer,
+  contributor_id  integer,
+  submission_id   integer,
+  published_at    timestamptz,
+  created_at      timestamptz,
+  archived_at     timestamptz  NOT NULL DEFAULT now(),
+  archived_by     text,
+  reason          text         CHECK (reason IS NULL OR char_length(reason) <= 300),
+  replaced_by     text         CHECK (replaced_by IS NULL OR char_length(replaced_by) <= 200),
+  restored_at     timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS post_archive_slug_idx ON post_archive (slug, archived_at DESC);
+
 CREATE TABLE IF NOT EXISTS post_slug_tombstones (
   slug        text         PRIMARY KEY CHECK (char_length(slug) BETWEEN 1 AND 200),
   post_id     integer      CHECK (post_id IS NULL OR post_id > 0),
   archived_at timestamptz  NOT NULL DEFAULT now(),
   reason      text         CHECK (reason IS NULL OR char_length(reason) <= 300)
 );
+
+-- Optional replacement address for a tombstone: when it is set the old URL
+-- answers 301 instead of 410. Declared after the CREATE so this file still runs
+-- in order on an empty database.
+ALTER TABLE post_slug_tombstones ADD COLUMN IF NOT EXISTS replaced_by text
+  CHECK (replaced_by IS NULL OR char_length(replaced_by) <= 200);
 
 -- ---------------------------------------------------------------------------
 -- 11. CORRECTIONS AND UPDATES  (Part 3.1)

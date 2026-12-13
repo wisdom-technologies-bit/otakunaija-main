@@ -27,6 +27,7 @@ async function readSubmission(submissionId: number) {
   const rows = (await sql`
     SELECT s.id, s.title, s.slug, s.excerpt, s.content_md, s.content_json, s.category,
            s.tags, s.read_time_override, s.status, s.embargo_until, s.contributor_id,
+           s.cover_alt, s.cover_credit, s.seo_title, s.seo_description,
            c.display_name
       FROM contributor_submissions s
       LEFT JOIN contributors c ON c.id = s.contributor_id
@@ -46,6 +47,10 @@ async function readSubmission(submissionId: number) {
     embargo_until: string | null
     contributor_id: number | null
     display_name: string | null
+    cover_alt: string | null
+    cover_credit: string | null
+    seo_title: string | null
+    seo_description: string | null
   }[]
   return rows[0] ?? null
 }
@@ -194,6 +199,11 @@ export async function publishBreakingAction(input: { submissionId: number }): Pr
       tags: submission.tags ?? [],
       author: submission.display_name || "OtakuNaija Staff",
       readTime: Number(submission.read_time_override ?? 3),
+      contentJson: submission.content_json ?? null,
+      coverAlt: submission.cover_alt ?? null,
+      coverCredit: submission.cover_credit ?? null,
+      seoTitle: submission.seo_title ?? null,
+      seoDescription: submission.seo_description ?? null,
     },
     actorType: "admin",
     actorName: "admin",

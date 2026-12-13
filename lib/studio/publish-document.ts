@@ -28,12 +28,27 @@ export type PublishDocumentValues = {
   slugBase: string
   title: string
   excerpt: string
+  /** The derived markdown. `posts.content` stays markdown so search, RSS and
+   *  the newsletter keep working exactly as before. */
   content: string
+  /**
+   * The canonical studio JSON (prompt 54 Part 4.4: "writes posts with
+   * content_json + derived markdown"). Without this a studio article published
+   * through the workflow would fall back to the legacy markdown renderer and
+   * lose its infobox, timeline, citations and mentions.
+   */
+  contentJson?: unknown
   category: string
   tags: string[]
   author: string
   readTime: number
   editorNote?: string | null
+  /** Part 2: the cover's own alt text and credit, copied from the submission. */
+  coverAlt?: string | null
+  coverCredit?: string | null
+  /** Part 1.5: the editor's search title and description, when set. */
+  seoTitle?: string | null
+  seoDescription?: string | null
 }
 
 export type PublishDocumentInput = {
@@ -115,21 +130,34 @@ export async function publishDocument(input: PublishDocumentInput): Promise<Publ
              author = ${input.values.author}::text,
              tags = ${input.values.tags}::text[],
              read_time = ${input.values.readTime}::int,
+             content_json = ${input.values.contentJson == null ? null : JSON.stringify(input.values.contentJson)}::jsonb,
+             cover_alt = ${input.values.coverAlt ?? null}::text,
+             cover_credit = ${input.values.coverCredit ?? null}::text,
+             seo_title = ${input.values.seoTitle ?? null}::text,
+             seo_description = ${input.values.seoDescription ?? null}::text,
              published_at = ${now}::timestamptz,
-             last_modified_at = ${now}::timestamptz
+             last_modified_at = ${now}::timestamptz,
+             archived_at = NULL,
+             archive_reason = NULL
         FROM target t
        WHERE p.id = t.post_id
       RETURNING p.id, p.slug, false AS created
     ), created AS (
       INSERT INTO posts
-        (slug, title, excerpt, content, cover_image, category, author, tags,
+        (slug, title, excerpt, content, content_json, cover_image, cover_alt,
+         cover_credit, seo_title, seo_description, category, author, tags,
          featured, trending, read_time, contributor_id, submission_id,
          published_at, last_modified_at)
       SELECT ${slug}::text,
              ${input.values.title}::text,
              ${input.values.excerpt}::text,
              ${input.values.content}::text,
+             ${input.values.contentJson == null ? null : JSON.stringify(input.values.contentJson)}::jsonb,
              s.cover_image,
+             ${input.values.coverAlt ?? null}::text,
+             ${input.values.coverCredit ?? null}::text,
+             ${input.values.seoTitle ?? null}::text,
+             ${input.values.seoDescription ?? null}::text,
              ${input.values.category}::text,
              ${input.values.author}::text,
              ${input.values.tags}::text[],
