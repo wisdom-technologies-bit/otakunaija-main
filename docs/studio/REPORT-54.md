@@ -224,3 +224,43 @@ is absent nothing is submitted and nothing fails.
 brief's own bar says the publisher must be one function and admin drafts must
 exist; merging now would ship a workflow module nothing enforces. Merge after
 Part 4 lands, in commit order, with the SQL run first.
+
+
+---
+
+## Where the next session starts
+
+Everything below is unbuilt, with the file to open first.
+
+1. **4.2 admin drafts.** `app/(admin)/admin/studio/` writes a `posts` row on
+   first save, so an admin article has no draft. Add `author_kind` to
+   `contributor_submissions` (default `contributor`), let the studio create a
+   submission row instead of a post, and give the top bar Save draft / Submit for
+   review / Approve / Schedule / Publish now. `publishDocument()` already
+   accepts the `approved` path, so the publish side needs no change.
+2. **4.8 contributor tabs.** The dashboard does not live under
+   `app/(site)/contributor`; find it with
+   `grep -rl "Draft" app components | grep -i contrib`. Add Approved, Scheduled
+   and Archived to the existing status filter and pass counts from
+   `lib/contributors/repo.ts`.
+3. **Breaking badge.** `breaking_until` is not selected by `lib/posts.ts` or
+   `app/(site)/blog/[slug]/page.tsx`. Add it to both queries, then render the
+   badge beside the title when `new Date(post.breaking_until) > new Date()`.
+4. **True 410.** Archived slugs call `notFound()`, which answers 404. A 410 needs
+   either middleware with a tombstone lookup or a route handler in front of the
+   page; decide which before writing it.
+5. **2.4 blocks.** The comparison slider, the sortable table option and ruby
+   annotations were never written.
+
+Two things that were claimed earlier and need re-checking when a browser exists:
+every row still marked `done-browser-verified` in Parts 1 to 3, because this
+sandbox has no Playwright browser binary and those drives ran in an earlier
+session.
+
+## What is safe today
+
+Parts 0 to 3 are complete. In Part 4, 4.1, 4.3, 4.4, 4.5, 4.7 and 4.9 are in and
+verified to the level stated above. The branch builds, typechecks against its
+three pre-existing errors, and the suite is 1165 passing with the three known
+`lib/news/rewrite.test.ts` failures. It is not safe to merge until 4.2 and 4.8
+land, because a workflow nobody can start a draft in is not a workflow.
