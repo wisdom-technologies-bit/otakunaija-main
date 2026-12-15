@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
+import type { RewrittenArticle } from "./rewrite"
 import { publishIngestRow } from "./publish"
 import type { IngestRow, NewsStore } from "./store"
 
 const PARAGRAPH = (word: string) => Array.from({ length: 40 }, () => word).join(" ")
 
-const REWRITTEN = {
+const REWRITTEN: RewrittenArticle = {
   title: "Necromancer Isekai Adds Three Cast Members",
   excerpt: "The adaptation confirmed its main cast.",
   content: [PARAGRAPH("alpha"), PARAGRAPH("beta"), PARAGRAPH("gamma"), PARAGRAPH("delta")].join("\n\n"),

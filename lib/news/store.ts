@@ -1,6 +1,6 @@
 import { sql } from "@/lib/db"
 import { normalizeInlineMedia, type InlineMedia } from "@/lib/inline-media"
-import type { RewrittenArticle } from "./rewrite"
+import { normalizeCategory, type RewrittenArticle } from "./rewrite"
 import { pickUniqueSlug } from "./slug"
 
 /**
@@ -133,7 +133,7 @@ function normalizeRewritten(value: unknown): RewrittenArticle | null {
     excerpt: typeof candidate.excerpt === "string" ? candidate.excerpt : "",
     content: candidate.content,
     tags: Array.isArray(candidate.tags) ? candidate.tags.map(String) : [],
-    category: typeof candidate.category === "string" ? candidate.category : "News",
+    category: normalizeCategory(candidate.category),
     ...(media.length ? { media } : {}),
   }
 }

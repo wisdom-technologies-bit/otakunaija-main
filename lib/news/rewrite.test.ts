@@ -5,6 +5,7 @@ import {
   findVerbatimOverlap,
   MAX_EXCERPT_CHARS,
   MAX_TITLE_CHARS,
+  normalizeCategory,
   parseRewriteJson,
   rewriteArticle,
   validateRewrite,
@@ -179,6 +180,31 @@ describe("parseRewriteJson", () => {
   })
 })
 
+describe("category", () => {
+  it("keeps the five allowed categories, case-insensitively", () => {
+    const cases: [string, string][] = [
+      ["Shonen", "Shonen"],
+      ["shonen", "Shonen"],
+      ["  Romance  ", "Romance"],
+      ["ACTION", "Action"],
+      ["guides", "Guides"],
+      ["News", "News"],
+    ]
+    for (const [given, expected] of cases) {
+      const result = parseRewriteJson(JSON.stringify({ ...GENUINE, category: given }))
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.data.category).toBe(expected)
+    }
+  })
+
+  it("falls back to News for any other label instead of passing it through", () => {
+    for (const given of ["anime", "Manga", "Feature", "", null, undefined, 42, ["Shonen"]]) {
+      expect(normalizeCategory(given)).toBe("News")
+    }
+  })
+})
+
 describe("rewriteArticle with a mocked Groq API", () => {
   const input = { title: SOURCE_TITLE, text: SOURCE_TEXT, url: "https://www.animenewsnetwork.com/news/x/.1", topics: ["Anime"] }
 
@@ -196,6 +222,9 @@ describe("rewriteArticle with a mocked Groq API", () => {
     expect(body.response_format).toEqual({ type: "json_object" })
     expect(body.messages[0].role).toBe("system")
     expect(body.messages[0].content).toContain("news editor")
+    expect(body.messages[0].content).toContain('"Shonen"')
+    expect(body.messages[0].content).toContain('"Guides"')
+    expect(body.messages[0].content).toContain('("## ")')
     expect(body.messages[1].content).toContain(SOURCE_TEXT)
   })
 

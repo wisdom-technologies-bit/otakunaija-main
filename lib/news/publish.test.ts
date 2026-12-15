@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest"
+import type { RewrittenArticle } from "./rewrite"
 import { asRewritten, computeReadTime, describeSqlError, publishIngestRow } from "./publish"
 import { slugifyTitle } from "./slug"
 import type { IngestRow, NewsStore } from "./store"
 
-const REWRITTEN = {
+const REWRITTEN: RewrittenArticle = {
   title: "Spy×Family Returns With a Fourth Season and a 2027 Film",
   excerpt: "Both projects were confirmed over the weekend.",
   content: Array.from({ length: 240 }, (_unused, index) => `word${index}`).join(" "),
@@ -88,6 +89,16 @@ describe("publishIngestRow", () => {
       }),
     )
     expect(fake.setStatus).toHaveBeenCalledWith(7, "published", { postId: 42, error: null })
+  })
+
+  it("files the post under the category the rewrite chose", async () => {
+    const fake = store()
+    await publishIngestRow(row({ rewritten: { ...REWRITTEN, category: "Romance" } }), {
+      store: fake,
+      copyImage: async () => null,
+    })
+
+    expect(fake.insertPost).toHaveBeenCalledWith(expect.objectContaining({ category: "Romance" }))
   })
 
   it("adopts an existing post for the same source URL instead of duplicating", async () => {

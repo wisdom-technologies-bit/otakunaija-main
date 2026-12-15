@@ -11,7 +11,7 @@ const BLOG_DYNAMIC =
 // here so every existing server import from "@/lib/posts" keeps working.
 export { CATEGORIES, BLOG_CATEGORIES, NEWS_CATEGORY, getCoverImage, formatRelativeTime } from "./post-meta"
 export type { Post } from "./post-meta"
-import { CATEGORIES, BLOG_CATEGORIES, NEWS_CATEGORY, getCoverImage, type Post } from "./post-meta"
+import { CATEGORIES, BLOG_CATEGORIES, getCoverImage, type Post } from "./post-meta"
 
 const _getFeaturedPosts = cache(
   unstable_cache(
@@ -79,7 +79,7 @@ const _getNewsPosts = cache(
     async (limit: number): Promise<Post[]> => {
       const rows = await sql`
         SELECT * FROM posts
-        WHERE category = ${NEWS_CATEGORY}
+        WHERE source_name IS NOT NULL
           AND published_at <= NOW() AND archived_at IS NULL
         ORDER BY published_at DESC
         LIMIT ${limit}
@@ -96,7 +96,7 @@ export async function getNewsPosts(limit = 4): Promise<Post[]> {
   if (BLOG_DYNAMIC) {
     const rows = await sql`
       SELECT * FROM posts
-      WHERE category = ${NEWS_CATEGORY}
+      WHERE source_name IS NOT NULL
         AND published_at <= NOW() AND archived_at IS NULL
       ORDER BY published_at DESC
       LIMIT ${limit}

@@ -1,5 +1,6 @@
 import { type InlineMedia } from "@/lib/inline-media"
 import { describeError } from "./ann"
+import { CATEGORIES, NEWS_CATEGORY } from "@/lib/post-meta"
 
 /**
  * Groq rewrite client.
@@ -24,12 +25,30 @@ export const MIN_CONTENT_WORDS = 100
 export const MAX_TITLE_CHARS = 90
 export const MAX_EXCERPT_CHARS = 180
 
+/**
+ * The five values a rewrite may be filed under: the four editorial categories
+ * the site already navigates by, plus News for everything general.
+ */
+export const REWRITE_CATEGORIES = [...CATEGORIES, NEWS_CATEGORY] as const
+export type RewriteCategory = (typeof REWRITE_CATEGORIES)[number]
+
+/**
+ * Case-insensitive match against the five allowed categories. Anything the
+ * model invents ("anime", "Manga", an empty string) falls back to News, so a
+ * stray label can never reach posts.category.
+ */
+export function normalizeCategory(value: unknown): RewriteCategory {
+  if (typeof value !== "string") return NEWS_CATEGORY
+  const wanted = value.trim().toLowerCase()
+  return REWRITE_CATEGORIES.find((category) => category.toLowerCase() === wanted) ?? NEWS_CATEGORY
+}
+
 export type RewrittenArticle = {
   title: string
   excerpt: string
   content: string
   tags: string[]
-  category: string
+  category: RewriteCategory
   /**
    * In-article pictures and players, attached by the ingest run AFTER the
    * rewrite passes validation. The model never produces this field.
@@ -168,8 +187,7 @@ export function parseRewriteJson(
   if (!title) return { ok: false, reason: "missing_title" }
   if (!content) return { ok: false, reason: "missing_content" }
 
-  const category =
-    typeof record.category === "string" && record.category.trim() ? record.category.trim() : "News"
+  const category = normalizeCategory(record.category)
 
   return {
     ok: true,
@@ -178,7 +196,7 @@ export function parseRewriteJson(
       excerpt: clip(excerpt || content.slice(0, 160), MAX_EXCERPT_CHARS),
       content,
       tags: normalizeTags(record.tags),
-      category: /^news$/i.test(category) ? "News" : category,
+      category,
     },
   }
 }
@@ -222,16 +240,29 @@ Rules:
 - Never invent quotes. If you refer to what someone said, paraphrase it plainly in your own words and attribute it.
 - Do not copy the source's sentences, phrasing or paragraph order. Use your own structure and transitions.
 - Write your own headline: maximum 90 characters, specific and factual, no clickbait, no questions, no ALL CAPS, no emoji.
-- Body length: 200-380 words. Neutral, accurate, professional news tone. Short paragraphs.
+- Body length: 200-380 words. Neutral, accurate, professional news tone. Short paragraphs of one to three sentences.
+- Structure the body so it can be scanned:
+  - Start with a lead paragraph that states the news plainly, with no heading above it.
+  - Use a level-2 Markdown heading ("## ") only when the article has a second distinct part, such as the cast, the staff, the release plan or the background. Two headings at most, and never a level-1 or level-3 heading.
+  - When the source lists people, roles, dates, platforms, episodes or titles, write them as a Markdown bullet list ("- ") under a short lead-in line instead of a run-on paragraph. Use a numbered list ("1. ") only for ordered steps or a ranking.
+  - Use a Markdown horizontal rule ("---") at most once, and only to separate two clearly different sections.
+  - Use a Markdown table only when the source gives comparable rows of data, for example dates, episode counts or platforms. Three columns at most, and never invent a cell.
+- Use **bold** sparingly, for a work or a person on first mention. Do not bold whole sentences.
+- Never output images, links, HTML, code blocks, blockquotes, emoji or a second title. Pictures and video are added separately.
 - Mention Anime News Network only if the source text itself says ANN reported or announced something.
 - Never mention that the text is a rewrite, a summary, or AI-assisted. Never mention AI, models or prompts.
 
 Respond with a single JSON object and nothing else, with exactly these keys:
-{"title": string, "excerpt": string, "content": string, "tags": string[], "category": "News"}
+{"title": string, "excerpt": string, "content": string, "tags": string[], "category": "News" | "Shonen" | "Romance" | "Action" | "Guides"}
 - "excerpt": at most 180 characters, plain text.
-- "content": Markdown made of short paragraphs only. No headings, images, links, tables or bullet lists.
+- "content": Markdown using only paragraphs, "## " headings, "- " and "1. " lists, one optional "---" rule and the occasional table. Nothing else.
 - "tags": at most 5 lowercase keywords without "#".
-- "category": exactly "News".`
+- "category": exactly one of those five values, never anything else. Pick a topic only when the report is clearly about it:
+  - "Shonen" for shonen titles and shonen-specific news (Jump, Weekly Shonen, battle series).
+  - "Romance" for romance and romcom series, or love-story adaptations.
+  - "Action" for series whose selling point is action or battles and that are not shonen.
+  - "Guides" for explainers, release schedules, how-to-watch and where-to-read pieces.
+  - "News" for a general announcement (cast, staff, delay, licence, box office, obituary) or when you are not confident.`
 
 function buildMessages(input: RewriteInput, rejection?: string) {
   const topics = input.topics.length ? input.topics.join(", ") : "unspecified"

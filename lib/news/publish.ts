@@ -18,6 +18,11 @@ import { assignChunks, splitContentChunks } from "@/lib/inline-media"
  */
 
 export const NEWS_CATEGORY = "News"
+
+/**
+ * The rewrite picks the category (News, Shonen, Romance, Action or Guides) and
+ * publish stores it as-is. `NEWS_CATEGORY` is only the fallback for old rows.
+ */
 export const NEWS_AUTHOR = "OtakuNaija News"
 export const SOURCE_NAME = "Anime News Network"
 
@@ -127,7 +132,7 @@ export async function publishIngestRow(row: IngestRow, deps: PublishDeps): Promi
       excerpt: article.excerpt,
       content: article.content,
       coverImage,
-      category: NEWS_CATEGORY,
+      category: article.category,
       author: NEWS_AUTHOR,
       tags: article.tags,
       readTime: computeReadTime(article.content),
