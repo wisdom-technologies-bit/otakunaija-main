@@ -11,7 +11,8 @@
     "test": "vitest run",
     "db:migrate": "drizzle-kit migrate --config=drizzle.config.ts",
     "db:generate": "drizzle-kit generate --config=drizzle.config.ts",
-    "db:studio": "drizzle-kit studio --config=drizzle.config.ts"
+    "db:studio": "drizzle-kit studio --config=drizzle.config.ts",
+    "prebuild": "corepack pnpm install --frozen-lockfile --force"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1090.0",
