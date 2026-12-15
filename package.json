@@ -68,6 +68,7 @@
     "diff": "^7.0.0",
     "drizzle-orm": "^0.45.2",
     "embla-carousel-react": "8.6.0",
+    "entities": "7.0.1",
     "fast-xml-parser": "^5.12.0",
     "hls.js": "^1.7.3",
     "input-otp": "1.4.2",
