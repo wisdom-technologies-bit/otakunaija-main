@@ -1,7 +1,9 @@
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import rehypeRaw from "rehype-raw"
+import { ArticleCallout } from "@/components/blog/article-callout"
 import { SocialPreview } from "@/components/social-preview"
+import { isCalloutKind, remarkCallouts } from "@/lib/markdown/callouts"
 
 /**
  * The ORIGINAL renderer, unchanged, for posts that did not come from the
@@ -17,7 +19,7 @@ import { SocialPreview } from "@/components/social-preview"
 export function LegacyPostMarkdown({ markdown }: { markdown: string }) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={[remarkGfm, remarkCallouts]}
       rehypePlugins={[rehypeRaw]}
       components={{
         a({ href, children, ...props }) {
@@ -32,6 +34,16 @@ export function LegacyPostMarkdown({ markdown }: { markdown: string }) {
             <a href={href} {...props} target="_blank" rel="noopener noreferrer">
               {children}
             </a>
+          )
+        },
+        aside({ children, className, ...rest }) {
+          const kind = (rest as Record<string, unknown>)["data-callout"]
+          if (!isCalloutKind(kind)) return <aside className={className}>{children}</aside>
+          const title = String((rest as Record<string, unknown>)["data-callout-title"] ?? "")
+          return (
+            <ArticleCallout kind={kind} title={title}>
+              {children}
+            </ArticleCallout>
           )
         },
       }}

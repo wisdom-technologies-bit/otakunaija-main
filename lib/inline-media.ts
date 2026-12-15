@@ -34,9 +34,11 @@ export type InlineMedia = {
   kind: "image" | "video"
   /** Cloudinary URL for an image. Empty for a video, which is identified by id. */
   src: string
-  /** Only "youtube" is allowed: it is the one provider EmbedFacade renders. */
-  provider?: "youtube"
+  /** The providers EmbedFacade can render. Anything else is dropped. */
+  provider?: "youtube" | "vimeo"
   id?: string
+  /** Vimeo's unlisted-video hash, when the source link carries one. */
+  hash?: string
   alt?: string
   caption?: string | null
   credit?: string | null
@@ -136,6 +138,36 @@ export function capMedia(items: InlineMedia[]): InlineMedia[] {
   return out
 }
 
+const VIMEO_ID = /^\d{6,12}$/
+
+/**
+ * Vimeo ids are numeric. Unlisted videos carry a second segment (the hash),
+ * which the player needs, so both parts are read from the same link.
+ */
+export function parseVimeoId(raw: string | null | undefined): { id: string; hash?: string } | null {
+  const text = (raw ?? "").trim()
+  if (!text) return null
+
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    return null
+  }
+
+  const host = url.hostname.toLowerCase().replace(/^www\./, "")
+  if (host !== "vimeo.com" && host !== "player.vimeo.com") return null
+
+  const parts = url.pathname.split("/").filter(Boolean)
+  const at = parts[0]?.toLowerCase() === "video" ? 1 : 0
+  const id = parts[at] ?? ""
+  if (!VIMEO_ID.test(id)) return null
+
+  const next = parts[at + 1] ?? ""
+  const hash = /^[A-Za-z0-9]{6,32}$/.test(next) ? next : url.searchParams.get("h") || undefined
+  return hash ? { id, hash } : { id }
+}
+
 /**
  * Shape-checks anything read back from JSON (a stored rewrite, a posts row).
  * Unknown or malformed entries are dropped instead of reaching a renderer.
@@ -151,14 +183,20 @@ export function normalizeInlineMedia(value: unknown): InlineMedia[] {
     if (!kind) continue
 
     if (kind === "video") {
-      const id = parseYouTubeId(typeof record.id === "string" ? record.id : "") ??
-        (/^[A-Za-z0-9_-]{6,64}$/.test(String(record.id ?? "")) ? String(record.id) : null)
+      const provider = record.provider === "vimeo" ? "vimeo" : "youtube"
+      const rawId = String(record.id ?? "")
+      const id =
+        provider === "vimeo"
+          ? (VIMEO_ID.test(rawId) ? rawId : parseVimeoId(rawId)?.id ?? null)
+          : parseYouTubeId(rawId) ?? (/^[A-Za-z0-9_-]{6,64}$/.test(rawId) ? rawId : null)
       if (!id) continue
+      const hash = provider === "vimeo" && /^[A-Za-z0-9]{6,32}$/.test(String(record.hash ?? "")) ? String(record.hash) : undefined
       out.push({
         kind: "video",
         src: "",
-        provider: "youtube",
+        provider,
         id,
+        ...(hash ? { hash } : {}),
         caption: clip(record.caption, MAX_CAPTION_CHARS) || null,
         afterFraction: fraction(record.afterFraction) ?? undefined,
         afterChunk: chunkIndex(record.afterChunk) ?? undefined,

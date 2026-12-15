@@ -1,6 +1,6 @@
 import { XMLParser } from "fast-xml-parser"
 import * as cheerio from "cheerio"
-import { capMedia, parseYouTubeId, type InlineMedia } from "@/lib/inline-media"
+import { capMedia, parseVimeoId, parseYouTubeId, type InlineMedia } from "@/lib/inline-media"
 
 /**
  * Anime News Network reader.
@@ -400,8 +400,20 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
     }
 
     const frame = node.is("iframe") ? node : node.find("iframe").first()
-    const id = parseYouTubeId(frame.attr("src") ?? frame.attr("data-src") ?? null)
-    if (id) return { kind: "video", src: "", provider: "youtube", id, caption: null }
+    const frameSrc = frame.attr("src") ?? frame.attr("data-src") ?? null
+    const youtubeId = parseYouTubeId(frameSrc)
+    if (youtubeId) return { kind: "video", src: "", provider: "youtube", id: youtubeId, caption: null }
+    const vimeo = parseVimeoId(frameSrc)
+    if (vimeo) {
+      return {
+        kind: "video",
+        src: "",
+        provider: "vimeo",
+        id: vimeo.id,
+        ...(vimeo.hash ? { hash: vimeo.hash } : {}),
+        caption: null,
+      }
+    }
 
     return null
   }

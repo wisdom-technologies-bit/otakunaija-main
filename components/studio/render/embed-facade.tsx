@@ -7,18 +7,22 @@ import { useState } from "react"
  * after a click, so an article with five videos still ships zero third-party
  * JavaScript on load.
  */
-export function EmbedFacade({ provider, id }: { provider: string; id: string }) {
+export function EmbedFacade({ provider, id, hash }: { provider: string; id: string; hash?: string }) {
   const [playing, setPlaying] = useState(false)
   const safeId = /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : ""
-  const label = provider === "youtube" ? "YouTube video" : "X post"
+  const label =
+    provider === "youtube" ? "YouTube video" : provider === "vimeo" ? "Vimeo video" : "X post"
 
   if (!safeId) return null
 
   if (playing) {
+    const safeHash = hash && /^[A-Za-z0-9]{6,32}$/.test(hash) ? hash : ""
     const src =
       provider === "youtube"
         ? `https://www.youtube-nocookie.com/embed/${safeId}?autoplay=1`
-        : `https://platform.twitter.com/embed/Tweet.html?id=${safeId}`
+        : provider === "vimeo"
+          ? `https://player.vimeo.com/video/${safeId}?autoplay=1&dnt=1${safeHash ? `&h=${safeHash}` : ""}`
+          : `https://platform.twitter.com/embed/Tweet.html?id=${safeId}`
     return (
       <div className="my-6 aspect-video w-full overflow-hidden rounded-xl border border-border">
         <iframe
