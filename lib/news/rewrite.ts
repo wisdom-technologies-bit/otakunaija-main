@@ -1,3 +1,4 @@
+import { type InlineMedia } from "@/lib/inline-media"
 import { describeError } from "./ann"
 
 /**
@@ -29,6 +30,11 @@ export type RewrittenArticle = {
   content: string
   tags: string[]
   category: string
+  /**
+   * In-article pictures and players, attached by the ingest run AFTER the
+   * rewrite passes validation. The model never produces this field.
+   */
+  media?: InlineMedia[]
 }
 
 export type RewriteFailure = {

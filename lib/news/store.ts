@@ -1,4 +1,5 @@
 import { sql } from "@/lib/db"
+import { normalizeInlineMedia, type InlineMedia } from "@/lib/inline-media"
 import type { RewrittenArticle } from "./rewrite"
 import { pickUniqueSlug } from "./slug"
 
@@ -87,6 +88,12 @@ export type NewsStore = {
   findPostBySourceUrl(sourceUrl: string): Promise<{ id: number; slug: string } | null>
   chooseUniqueSlug(base: string): Promise<string>
   insertPost(input: NewPostInput): Promise<{ id: number; slug: string }>
+  /**
+   * Best-effort write of the article's in-body media. Optional so a store
+   * double (and a database that has not run docs/sql/news-inline-media.sql yet)
+   * publishes exactly as before.
+   */
+  setPostInlineMedia?(postId: number, media: InlineMedia[]): Promise<void>
   isUniqueViolation(error: unknown): boolean
 }
 
@@ -118,12 +125,16 @@ function normalizeRewritten(value: unknown): RewrittenArticle | null {
   if (!record || typeof record !== "object") return null
   const candidate = record as Record<string, unknown>
   if (typeof candidate.title !== "string" || typeof candidate.content !== "string") return null
+  // Media survives the round trip: a row rewritten in one run and published in
+  // the next must not lose the pictures it found.
+  const media = normalizeInlineMedia(candidate.media)
   return {
     title: candidate.title,
     excerpt: typeof candidate.excerpt === "string" ? candidate.excerpt : "",
     content: candidate.content,
     tags: Array.isArray(candidate.tags) ? candidate.tags.map(String) : [],
     category: typeof candidate.category === "string" ? candidate.category : "News",
+    ...(media.length ? { media } : {}),
   }
 }
 
@@ -272,6 +283,12 @@ export const sqlStore: NewsStore = {
     `) as SqlRow[]
 
     return { id: Number(rows[0].id), slug: String(rows[0].slug) }
+  },
+
+  async setPostInlineMedia(postId, media) {
+    await sql`
+      UPDATE posts SET inline_media = ${JSON.stringify(media)}::jsonb WHERE id = ${postId}::int
+    `
   },
 
   isUniqueViolation,

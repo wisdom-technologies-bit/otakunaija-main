@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest"
+import { extractArticle } from "./ann"
+
+const ARTICLE = `<!doctype html>
+<html><head>
+  <meta property="og:title" content="Necromancer Isekai Anime Reveals Cast and Staff">
+  <meta property="og:image" content="https://cdn.animenewsnetwork.com/thumbnails/crop600x315/necromancer.jpg">
+</head>
+<body>
+  <div class="KonaBody">
+    <div class="meat">
+      <p>The story follows Matteo, who is reincarnated as the grandson of an aristocrat and learns to use ancient magic while hatching dragon eggs in a faraway kingdom.</p>
+      <figure>
+        <img src="//cdn.animenewsnetwork.com/inline/poster.jpg" alt="Necromancer Isekai key visual">
+        <figcaption class="credit">Image courtesy of REMOW</figcaption>
+      </figure>
+      <p>The anime stars Maaya Uchida as Matteo, Yuki Yomichi as Ishtar and Sayako Tojo as Hecate, with Masahiko Komino directing at I-a-unch BOX.</p>
+      <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" title="Trailer"></iframe>
+      <p>Junko Yamanaka is adapting the character designs and the series is scheduled to premiere in Japan some time next year.</p>
+    </div>
+  </div>
+</body></html>`
+
+describe("extractArticle media", () => {
+  it("records the picture and the player in document order", () => {
+    const result = extractArticle(ARTICLE, "https://www.animenewsnetwork.com/news/x/.1")
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const media = result.data.media ?? []
+    expect(media).toHaveLength(2)
+    expect(media[0]).toMatchObject({
+      kind: "image",
+      src: "https://cdn.animenewsnetwork.com/inline/poster.jpg",
+      alt: "Necromancer Isekai key visual",
+      credit: "Image courtesy of REMOW",
+    })
+    expect(media[1]).toMatchObject({ kind: "video", provider: "youtube", id: "dQw4w9WgXcQ" })
+
+    // The first picture came after the opening paragraph, the player after the second.
+    expect(result.data.paragraphs).toHaveLength(3)
+    expect(media[0].afterFraction).toBeCloseTo(1 / 3, 5)
+    expect(media[1].afterFraction).toBeCloseTo(2 / 3, 5)
+  })
+
+  it("keeps the body text exactly as before: no captions, no credits", () => {
+    const result = extractArticle(ARTICLE, "https://www.animenewsnetwork.com/news/x/.1")
+    if (!result.ok) return
+    expect(result.data.text).toContain("reincarnated as the grandson")
+    expect(result.data.text).not.toContain("Image courtesy of REMOW")
+    expect(result.data.text).not.toContain("Trailer")
+  })
+
+  it("does not repeat the cover inside the body", () => {
+    const html = ARTICLE.replace(
+      "//cdn.animenewsnetwork.com/inline/poster.jpg",
+      "https://cdn.animenewsnetwork.com/thumbnails/crop600x315/necromancer.jpg",
+    )
+    const result = extractArticle(html, "https://www.animenewsnetwork.com/news/x/.1")
+    if (!result.ok) return
+    expect((result.data.media ?? []).map((item) => item.kind)).toEqual(["video"])
+  })
+
+  it("picks up a bare inline picture that is not in a figure", () => {
+    const html = ARTICLE.replace("<iframe", '<p><img src="//cdn.animenewsnetwork.com/inline/chart.png"></p><iframe')
+    const result = extractArticle(html, "https://www.animenewsnetwork.com/news/x/.1")
+    if (!result.ok) return
+    const images = (result.data.media ?? []).filter((item) => item.kind === "image")
+    expect(images.map((item) => item.src)).toEqual([
+      "https://cdn.animenewsnetwork.com/inline/poster.jpg",
+      "https://cdn.animenewsnetwork.com/inline/chart.png",
+    ])
+  })
+
+  it("ignores a player that is not YouTube", () => {
+    const html = ARTICLE.replace("https://www.youtube.com/embed/dQw4w9WgXcQ", "https://player.vimeo.com/video/123456")
+    const result = extractArticle(html, "https://www.animenewsnetwork.com/news/x/.1")
+    if (!result.ok) return
+    expect((result.data.media ?? []).map((item) => item.kind)).toEqual(["image"])
+  })
+
+  it("never treats a picture in an infobox or a related box as body media", () => {
+    const html = ARTICLE.replace(
+      "</div>\n  </div>",
+      `<div class="infobox"><img src="//cdn.animenewsnetwork.com/infobox/staff.jpg"></div>
+      <aside class="related"><p>Related: another report entirely, long enough to look like a paragraph of copy.</p></aside>
+      </div>
+  </div>`,
+    )
+    const result = extractArticle(html, "https://www.animenewsnetwork.com/news/x/.1")
+    if (!result.ok) return
+    const sources = (result.data.media ?? []).map((item) => item.src)
+    expect(sources).not.toContain("https://cdn.animenewsnetwork.com/infobox/staff.jpg")
+    expect(result.data.text).not.toContain("Related: another report")
+  })
+
+  it("reports no media for a plain text article", () => {
+    const html = ARTICLE.replace(/<figure>[\s\S]*?<\/figure>/, "").replace(/<iframe[\s\S]*?<\/iframe>/, "")
+    const result = extractArticle(html, "https://www.animenewsnetwork.com/news/x/.1")
+    if (!result.ok) return
+    expect(result.data.media ?? []).toEqual([])
+  })
+})

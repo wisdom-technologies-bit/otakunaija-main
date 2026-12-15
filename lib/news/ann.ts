@@ -1,5 +1,6 @@
 import { XMLParser } from "fast-xml-parser"
 import * as cheerio from "cheerio"
+import { capMedia, parseYouTubeId, type InlineMedia } from "@/lib/inline-media"
 
 /**
  * Anime News Network reader.
@@ -40,6 +41,12 @@ export type ArticleContent = {
   imageUrl: string | null
   paragraphs: string[]
   text: string
+  /**
+   * Pictures and YouTube players the article body carried, in document order.
+   * Optional: callers that predate it (and every unit-test fixture) simply
+   * have no media, which publishes exactly as before.
+   */
+  media?: InlineMedia[]
 }
 
 const parser = new XMLParser({
@@ -286,6 +293,14 @@ const STRIP_SELECTORS = [
   ".sidebar",
 ]
 
+/**
+ * Read before the media pass: a figure keeps its own credit and caption until
+ * it has been read, so `.credit` stays for the second pass.
+ */
+const STRIP_BEFORE_MEDIA = STRIP_SELECTORS.filter(
+  (selector) => selector !== "figure" && selector !== "iframe" && selector !== ".credit",
+)
+
 function cleanText(input: string): string {
   return input.replace(/\s+/g, " ").trim()
 }
@@ -325,12 +340,90 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
   if (!container.length) container = $("body").first()
 
   const body = container.clone()
+  // Boxes that are never article copy go first, so a picture inside an infobox
+  // or a related-links block can never be mistaken for body media.
+  body.find(STRIP_BEFORE_MEDIA.join(",")).remove()
+
+  // The cover fallback is read from the same state the old code read it in:
+  // no figures, no iframes, everything else untouched.
+  const coverProbe = body.clone()
+  coverProbe.find("figure, iframe").remove()
+  const imageUrl = ogImage ?? firstImageFromHtml(coverProbe.html() ?? "")
+
+  /*
+   * Media is read BEFORE the strip pass. The figure and the iframe still leave
+   * the text, exactly as they always did, but a marker keeps their place so a
+   * picture can be put back where the source had it. Nothing here comes from
+   * the model: it is what the page actually contained.
+   */
+  const found: InlineMedia[] = []
+  const markerFor = (index: number) => `<span data-otk-media="${index}"></span>`
+
+  const mediaFrom = (node: ReturnType<typeof $>): InlineMedia | null => {
+    const img = node.is("img") ? node : node.find("img").first()
+    const src = normalizeUrl(img.attr("src") ?? img.attr("data-src") ?? null)
+    // The cover already shows the lede picture; showing it twice is noise.
+    if (src && src !== ogImage) {
+      const caption = cleanText(node.find("figcaption").not(".credit").first().text())
+      const credit = cleanText(node.find(".credit").first().text())
+      const alt = cleanText(img.attr("alt") ?? "")
+      return {
+        kind: "image",
+        src,
+        alt: alt || caption,
+        caption: caption || null,
+        credit: credit || null,
+      }
+    }
+
+    const frame = node.is("iframe") ? node : node.find("iframe").first()
+    const id = parseYouTubeId(frame.attr("src") ?? frame.attr("data-src") ?? null)
+    if (id) return { kind: "video", src: "", provider: "youtube", id, caption: null }
+
+    return null
+  }
+
+  body.find("figure, iframe").each((_index, element) => {
+    const node = $(element)
+    const item = mediaFrom(node)
+    if (!item) {
+      node.remove()
+      return
+    }
+    node.replaceWith(markerFor(found.length))
+    found.push(item)
+  })
+
+  // Any <img> left over is a bare inline picture rather than a figure.
+  body.find("img").each((_index, element) => {
+    const node = $(element)
+    const item = mediaFrom(node)
+    if (!item) {
+      node.remove()
+      return
+    }
+    node.replaceWith(markerFor(found.length))
+    found.push(item)
+  })
+
   body.find(STRIP_SELECTORS.join(",")).remove()
 
   const paragraphs: string[] = []
   const seen = new Set<string>()
-  body.find("p, li, blockquote, h2, h3").each((_index, element) => {
-    const text = cleanText($(element).text())
+  // Markers sit in document order beside the paragraphs, so an item's source
+  // position is simply "how many paragraphs came before it".
+  const positions: number[] = []
+  body.find("p, li, blockquote, h2, h3, span[data-otk-media]").each((_index, element) => {
+    const node = $(element)
+    if (node.is("span[data-otk-media]")) {
+      const index = Number(node.attr("data-otk-media"))
+      if (Number.isInteger(index) && index >= 0 && index < found.length) {
+        positions[index] = paragraphs.length
+      }
+      return
+    }
+
+    const text = cleanText(node.text())
     if (!text) return
     if (text.length < 30) return
     if (/^source\s*:/i.test(text) || /^©/.test(text)) return
@@ -339,14 +432,18 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
     paragraphs.push(text)
   })
 
-  const imageUrl = ogImage ?? firstImageFromHtml(body.html() ?? "")
   const text = paragraphs.join("\n\n").slice(0, MAX_ARTICLE_CHARS)
 
   if (text.length < MIN_ARTICLE_CHARS || paragraphs.length < 2) {
     return { ok: false, error: "insufficient_article_text" }
   }
 
-  return { ok: true, data: { url, title, imageUrl, paragraphs, text } }
+  const total = Math.max(1, paragraphs.length)
+  const media = capMedia(
+    found.map((item, index) => ({ ...item, afterFraction: (positions[index] ?? 0) / total })),
+  )
+
+  return { ok: true, data: { url, title, imageUrl, paragraphs, text, media } }
 }
 
 function normalizeTitle(value: string | undefined): string {
