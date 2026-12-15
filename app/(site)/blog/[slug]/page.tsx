@@ -574,13 +574,18 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                 <p>© OtakuNaija. Printed for personal reading.</p>
               </div>
 
+              {/* The partner strip lives in the reading column. It used to be a
+                  direct child of the two-column grid, where it took the rail's
+                  cell on lg and pushed the whole rail under the article. */}
+              <div className="print:hidden">
+                <AaaWideBanner />
+              </div>
+
               {/* Comment System */}
               <div className="cv-auto">
                 <CommentsSection postSlug={post.slug} />
               </div>
             </article>
-
-            <AaaWideBanner />
 
             {/* Part 2.1: at >=1024px the right rail holds the infobox and
                 "Mentioned in this article" above the existing recent/trending
