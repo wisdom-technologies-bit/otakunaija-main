@@ -5,14 +5,13 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "prebuild": "pnpm install --frozen-lockfile --force",
+    "prebuild": "corepack pnpm install --frozen-lockfile --force",
     "start": "next start",
     "lint": "eslint .",
     "test": "vitest run",
     "db:migrate": "drizzle-kit migrate --config=drizzle.config.ts",
     "db:generate": "drizzle-kit generate --config=drizzle.config.ts",
-    "db:studio": "drizzle-kit studio --config=drizzle.config.ts",
-    "prebuild": "corepack pnpm install --frozen-lockfile --force"
+    "db:studio": "drizzle-kit studio --config=drizzle.config.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1090.0",
