@@ -1,8 +1,7 @@
 "use client"
 
 import { useRef, useState, useTransition } from "react"
-import { HugeiconsIcon } from "@hugeicons/react"
-import { Mail01FreeIcons } from "@hugeicons/core-free-icons"
+import { Mail } from "lucide-react"
 import { toast } from "sonner"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -112,7 +111,7 @@ export function NewsletterForm({ variant = "card", className, source = "site-for
     <form onSubmit={handleSubmit} className={cn("relative flex flex-col gap-3", className)}>
       {honeypot}
       <div className="flex items-center gap-2 text-sm font-semibold">
-        <HugeiconsIcon icon={Mail01FreeIcons} className="size-4 text-primary" />
+        <Mail className="size-4 text-primary" />
         Daily anime briefing
       </div>
       <p className="text-sm text-muted-foreground">
