@@ -47,6 +47,7 @@
     "@radix-ui/react-tooltip": "1.2.8",
     "@react-email/components": "^1.0.12",
     "@react-email/render": "^2.2.0",
+    "@swc/helpers": "0.5.15",
     "@tiptap/core": "3.35.1",
     "@tiptap/extension-image": "^3.35.1",
     "@tiptap/extension-link": "^3.35.1",
