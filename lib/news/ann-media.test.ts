@@ -72,8 +72,8 @@ describe("extractArticle media", () => {
     ])
   })
 
-  it("ignores a player that is not YouTube", () => {
-    const html = ARTICLE.replace("https://www.youtube.com/embed/dQw4w9WgXcQ", "https://player.vimeo.com/video/123456")
+  it("ignores a player from a provider the reader cannot draw", () => {
+    const html = ARTICLE.replace("https://www.youtube.com/embed/dQw4w9WgXcQ", "https://example.com/embed/123456")
     const result = extractArticle(html, "https://www.animenewsnetwork.com/news/x/.1")
     if (!result.ok) return
     expect((result.data.media ?? []).map((item) => item.kind)).toEqual(["image"])
@@ -152,5 +152,36 @@ describe("floated pictures", () => {
     expect(alignFromClass(undefined)).toBeUndefined()
     // A word that merely contains "fright" is not a float.
     expect(alignFromClass("frightful")).toBeUndefined()
+  })
+})
+
+const VIMEO = `<!doctype html>
+<html><head>
+  <meta property="og:title" content="Necromancer Isekai Anime Streams New Trailer">
+  <meta property="og:image" content="https://cdn.animenewsnetwork.com/thumbnails/crop600x315/necromancer.jpg">
+</head>
+<body>
+  <div class="KonaBody">
+    <div class="meat">
+      <p>The staff for the Necromancer Isekai anime began streaming a second trailer on Friday, ahead of the series premiere next month.</p>
+      <iframe src="https://player.vimeo.com/video/123456789?h=abc123def" title="Trailer"></iframe>
+      <p>The series adapts Nazuna Miki and Kaito Shibano's light novels and stars Maaya Uchida as Matteo, with Masahiko Komino directing at I-a-unch BOX.</p>
+    </div>
+  </div>
+</body></html>`
+
+describe("Vimeo in the body", () => {
+  it("keeps the player and its unlisted hash", () => {
+    const result = extractArticle(VIMEO, "https://www.animenewsnetwork.com/news/x/.1")
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    expect(result.data.media ?? []).toHaveLength(1)
+    expect((result.data.media ?? [])[0]).toMatchObject({
+      kind: "video",
+      provider: "vimeo",
+      id: "123456789",
+      hash: "abc123def",
+    })
   })
 })

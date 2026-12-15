@@ -27,7 +27,7 @@ export function InlineMediaBlock({ items }: { items: InlineMedia[] }) {
           if (!item.id) return null
           return (
             <figure key={`video-${index}`} className="my-8">
-              <EmbedFacade provider="youtube" id={item.id} />
+              <EmbedFacade provider={item.provider ?? "youtube"} id={item.id} hash={item.hash} />
               {item.caption ? (
                 <figcaption className="mt-2 text-xs text-muted-foreground">{item.caption}</figcaption>
               ) : null}

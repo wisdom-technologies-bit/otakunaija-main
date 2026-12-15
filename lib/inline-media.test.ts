@@ -5,6 +5,7 @@ import {
   chunkForFraction,
   groupMediaByChunk,
   normalizeInlineMedia,
+  parseVimeoId,
   parseYouTubeId,
   splitContentChunks,
   type InlineMedia,
@@ -42,6 +43,35 @@ describe("parseYouTubeId", () => {
     expect(parseYouTubeId("https://ads.example.com/iframe")).toBeNull()
     expect(parseYouTubeId("not a url")).toBeNull()
     expect(parseYouTubeId(null)).toBeNull()
+  })
+})
+
+describe("parseVimeoId", () => {
+  it("reads the shapes a news page uses", () => {
+    expect(parseVimeoId("https://vimeo.com/123456789")).toEqual({ id: "123456789" })
+    expect(parseVimeoId("https://player.vimeo.com/video/123456789?h=abc123def")).toEqual({
+      id: "123456789",
+      hash: "abc123def",
+    })
+    expect(parseVimeoId("https://www.vimeo.com/123456789/abc123def")).toEqual({ id: "123456789", hash: "abc123def" })
+  })
+
+  it("refuses anything that is not a Vimeo video", () => {
+    expect(parseVimeoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ")).toBeNull()
+    expect(parseVimeoId("https://vimeo.com/channels/staffpicks")).toBeNull()
+    expect(parseVimeoId("https://vimeo.com/")).toBeNull()
+    expect(parseVimeoId("")).toBeNull()
+  })
+
+  it("keeps a Vimeo item and drops a bad hash", () => {
+    const [kept] = normalizeInlineMedia([{ kind: "video", provider: "vimeo", id: "123456789", hash: "abc123def" }])
+    expect(kept).toMatchObject({ provider: "vimeo", id: "123456789", hash: "abc123def" })
+
+    const [noHash] = normalizeInlineMedia([{ kind: "video", provider: "vimeo", id: "123456789", hash: "no" }])
+    expect(noHash.hash).toBeUndefined()
+
+    // A Vimeo id can never fall through as a YouTube id.
+    expect(normalizeInlineMedia([{ kind: "video", provider: "vimeo", id: "abc" }])).toEqual([])
   })
 })
 
