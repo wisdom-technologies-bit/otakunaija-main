@@ -1,5 +1,11 @@
+import { fileURLToPath } from "node:url"
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // The deployed bundle has no writable <distDir>/cache, so the default handler
+  // logged "Failed to update prerender cache ... mkdir /var/task/.next/cache"
+  // on every ISR render. See cache-handler.js.
+  cacheHandler: fileURLToPath(new URL("./cache-handler.js", import.meta.url)),
   experimental: { cpus: 1 },
   typescript: {
     ignoreBuildErrors: true,
