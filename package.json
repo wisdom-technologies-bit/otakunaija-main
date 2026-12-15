@@ -11,13 +11,15 @@
     "test": "vitest run",
     "db:migrate": "drizzle-kit migrate --config=drizzle.config.ts",
     "db:generate": "drizzle-kit generate --config=drizzle.config.ts",
-    "db:studio": "drizzle-kit studio --config=drizzle.config.ts"
+    "db:studio": "drizzle-kit studio --config=drizzle.config.ts",
+    "postbuild": "node scripts/harden-runtime-layout.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1090.0",
     "@aws-sdk/s3-request-presigner": "^3.1090.0",
     "@hookform/resolvers": "^3.9.1",
     "@neondatabase/serverless": "^1.1.0",
+    "@next/env": "16.2.4",
     "@radix-ui/react-accordion": "1.2.12",
     "@radix-ui/react-alert-dialog": "1.1.15",
     "@radix-ui/react-aspect-ratio": "1.1.8",
@@ -92,6 +94,7 @@
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
     "sonner": "^1.7.1",
+    "styled-jsx": "5.1.6",
     "tailwind-merge": "^3.3.1",
     "undici": "7.29.0",
     "vaul": "^1.1.2",

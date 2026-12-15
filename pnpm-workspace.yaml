@@ -1,6 +1,13 @@
 packages:
   - "."
 
+# Enzonic ships node_modules as real directories and drops symlinks, so the
+# deployed bundle has to be an npm-style flat tree. pnpm 12 no longer reads
+# node-linker/public-hoist-pattern from .npmrc; settings live here.
+nodeLinker: hoisted
+publicHoistPattern:
+  - "*"
+
 allowBuilds:
   core-js: true
   esbuild: true
