@@ -7,6 +7,7 @@ import {
   MAX_TITLE_CHARS,
   normalizeCategory,
   parseRewriteJson,
+  unescapeNewlines,
   rewriteArticle,
   validateRewrite,
   type RewrittenArticle,
@@ -177,6 +178,27 @@ describe("parseRewriteJson", () => {
     expect(result.data.excerpt.length).toBeLessThanOrEqual(MAX_EXCERPT_CHARS)
     expect(result.data.tags).toEqual(["anime", "manga", "games", "film", "extra"])
     expect(result.data.category).toBe("News")
+  })
+})
+
+describe("unescapeNewlines", () => {
+  it("restores line breaks the model escaped twice", () => {
+    const escaped = "Lead paragraph.\\n- one\\n- two"
+    expect(unescapeNewlines(escaped)).toBe("Lead paragraph.\n- one\n- two")
+  })
+
+  it("leaves real line breaks and ordinary prose alone", () => {
+    expect(unescapeNewlines("a\nb")).toBe("a\nb")
+    expect(unescapeNewlines("no breaks here")).toBe("no breaks here")
+  })
+
+  it("is applied to parsed content", () => {
+    const result = parseRewriteJson(
+      JSON.stringify({ ...GENUINE, content: "Intro.\\n- cast one\\n- cast two" }),
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.data.content).toBe("Intro.\n- cast one\n- cast two")
   })
 })
 

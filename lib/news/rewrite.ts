@@ -162,6 +162,16 @@ function normalizeTags(value: unknown): string[] {
   return Array.from(new Set(tags)).slice(0, 5)
 }
 
+/**
+ * Groq sometimes double-escapes the newlines inside a list, so the content
+ * arrives as one line with a literal "\n" between the items. Left alone that
+ * renders as a paragraph of backslashes, so real line breaks are restored
+ * before anything is stored.
+ */
+export function unescapeNewlines(text: string): string {
+  return text.includes("\\n") ? text.replace(/\\r\\n|\\n/g, "\n") : text
+}
+
 /** Parses and shape-checks the model's JSON answer. */
 export function parseRewriteJson(
   raw: string,
@@ -181,7 +191,7 @@ export function parseRewriteJson(
 
   const record = parsed as Record<string, unknown>
   const title = typeof record.title === "string" ? record.title.trim() : ""
-  const content = typeof record.content === "string" ? record.content.trim() : ""
+  const content = typeof record.content === "string" ? unescapeNewlines(record.content.trim()) : ""
   const excerpt = typeof record.excerpt === "string" ? record.excerpt.trim() : ""
 
   if (!title) return { ok: false, reason: "missing_title" }
@@ -240,11 +250,14 @@ Rules:
 - Never invent quotes. If you refer to what someone said, paraphrase it plainly in your own words and attribute it.
 - Do not copy the source's sentences, phrasing or paragraph order. Use your own structure and transitions.
 - Write your own headline: maximum 90 characters, specific and factual, no clickbait, no questions, no ALL CAPS, no emoji.
-- Body length: 200-380 words. Neutral, accurate, professional news tone. Short paragraphs of one to three sentences.
+- Body length: 220-380 words. The floor is firm: a draft under 220 words is incomplete, so add the background the source gives (earlier seasons, the manga's run, previous delays, related releases) instead of padding with opinion or repetition.
+- A report is usually an announcement plus the history behind it. Lead with the news, then use the source's context so a reader who has never heard of the series understands why it matters. Leave out nothing the source treats as part of the story.
+- Neutral, accurate, professional news tone. Short paragraphs of one to three sentences.
 - Structure the body so it can be scanned:
   - Start with a lead paragraph that states the news plainly, with no heading above it.
   - Use a level-2 Markdown heading ("## ") only when the article has a second distinct part, such as the cast, the staff, the release plan or the background. Two headings at most, and never a level-1 or level-3 heading.
   - When the source lists people, roles, dates, platforms, episodes or titles, write them as a Markdown bullet list ("- ") under a short lead-in line instead of a run-on paragraph. Use a numbered list ("1. ") only for ordered steps or a ranking.
+  - Condense every list and give it your own order. Never keep the source's sequence of names, roles or episodes: pick the entries that matter, drop the rest, and reorder what you keep. Name at most three people in any one list and summarise the rest by role ("the rest of the cast returns"), because a list that repeats the source word for word is rejected.
   - Use a Markdown horizontal rule ("---") at most once, and only to separate two clearly different sections.
   - Use a Markdown table only when the source gives comparable rows of data, for example dates, episode counts or platforms. Three columns at most, and never invent a cell.
 - Use **bold** sparingly, for a work or a person on first mention. Do not bold whole sentences.
@@ -256,18 +269,19 @@ Respond with a single JSON object and nothing else, with exactly these keys:
 {"title": string, "excerpt": string, "content": string, "tags": string[], "category": "News" | "Shonen" | "Romance" | "Action" | "Guides"}
 - "excerpt": at most 180 characters, plain text.
 - "content": Markdown using only paragraphs, "## " headings, "- " and "1. " lists, one optional "---" rule and the occasional table. Nothing else.
-- "tags": at most 5 lowercase keywords without "#".
-- "category": exactly one of those five values, never anything else. Pick a topic only when the report is clearly about it:
+- "tags": at most 5 lowercase keywords without "#", each one a single word or a two-word phrase with a space between the words. Never glue words together ("golden kamuy", not "goldenkamuy").
+- "category": exactly one of those five values, never anything else. Choose by what the report is ABOUT, not by what kind of announcement it is:
   - "Shonen" for shonen titles and shonen-specific news (Jump, Weekly Shonen, battle series).
   - "Romance" for romance and romcom series, or love-story adaptations.
   - "Action" for series whose selling point is action or battles and that are not shonen.
-  - "Guides" for explainers, release schedules, how-to-watch and where-to-read pieces.
-  - "News" for a general announcement (cast, staff, delay, licence, box office, obituary) or when you are not confident.`
+  - "Guides" for explainers, release schedules, how-to-watch and where-to-read pieces, and rankings or "best of" lists.
+  - "News" only when none of those fit: industry and business news, box office charts, obituaries, licences, events, or a series whose genre the source never makes clear.
+  - A cast, staff, delay, trailer or finale announcement is filed under its series' topic when the genre is clear. Never answer "News" merely because the report is an announcement.`
 
 function buildMessages(input: RewriteInput, rejection?: string) {
   const topics = input.topics.length ? input.topics.join(", ") : "unspecified"
   const strict = rejection
-    ? `\n\nIMPORTANT: your previous answer was rejected (${rejection}). Write a completely new article from scratch. Do not reuse any run of ${VERBATIM_RUN_LENGTH} or more consecutive words from the source, do not reuse the source headline, and keep the body between 200 and 380 words.`
+    ? `\n\nIMPORTANT: your previous answer was rejected (${rejection}). Write a completely new article from scratch. Do not reuse any run of ${VERBATIM_RUN_LENGTH} or more consecutive words from the source, do not reuse the source headline, do not keep the source order of any list of names, roles or episodes (condense it instead), and keep the body between 220 and 380 words.`
     : ""
 
   return [
