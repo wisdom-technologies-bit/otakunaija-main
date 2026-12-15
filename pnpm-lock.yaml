@@ -173,9 +173,6 @@ importers:
       embla-carousel-react:
         specifier: 8.6.0
         version: 8.6.0(react@19.2.4)
-      entities:
-        specifier: 7.0.1
-        version: 7.0.1
       fast-xml-parser:
         specifier: ^5.12.0
         version: 5.12.0
