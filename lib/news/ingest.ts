@@ -1,6 +1,7 @@
 import { fetchArticle, fetchFeed, type ArticleContent, type FeedItem } from "./ann"
 import { DEFAULT_MAX_AGE_HOURS, parseBlockedKeywords, selectFeedItems } from "./filters"
 import { copyImageToCloudinary, type CopyImageLike } from "./image"
+import { prepareMedia } from "./media-copy"
 import { publishIngestRow } from "./publish"
 import { rewriteArticle, type RewriteOutcome } from "./rewrite"
 import { sqlStore, type IngestRow, type NewsStore } from "./store"
@@ -281,9 +282,18 @@ export async function runNewsIngest(
         continue
       }
 
-      await resolved.store.markRewritten(row.id, outcome.data, row.attempts + 1)
+      // Pictures are copied to our CDN only once the rewrite has passed, so a
+      // rejected draft never costs an upload. A copy failure drops that one
+      // picture and changes nothing else.
+      const media = await prepareMedia(articleResult.data.media ?? [], resolved.copyImage, record)
+
+      // The draft is built once: the same object is stored and published, so a
+      // run that rewrites and publishes cannot lose the media in between.
+      const draft = media.length ? { ...outcome.data, media } : outcome.data
+
+      await resolved.store.markRewritten(row.id, draft, row.attempts + 1)
       counts.rewritten += 1
-      article = outcome.data
+      article = draft
       record(`rewritten guid=${row.guid} words=${outcome.data.content.split(/\s+/).length}`)
 
       if (!config.autopublish) {

@@ -52,20 +52,26 @@ function fillerArticle(overrides: Partial<RewrittenArticle> = {}): RewrittenArti
   }
 }
 
+/**
+ * VERBATIM_RUN_LENGTH is 16 (relaxed from 8 in Nov 2026 so ordinary factual
+ * phrasing stops being rejected). These expectations follow the constant.
+ */
 describe("findVerbatimOverlap", () => {
-  it("rejects a copied run of eight words", () => {
-    const output = `Intro text here. ${"the series is receiving a fourth season as well as a new film"} and then our own words follow.`
-    // The first offending eight-word run is reported.
-    expect(findVerbatimOverlap(SOURCE_TEXT, output)).toBe("the series is receiving a fourth season as")
+  it("rejects a copied run of sixteen words", () => {
+    const output = `Intro text here. ${"the staff for the Spy Family anime announced on Sunday that the series is receiving a fourth season"} and then our own words follow.`
+    // The first offending sixteen-word run is reported.
+    expect(findVerbatimOverlap(SOURCE_TEXT, output)).toBe(
+      "the staff for the spy family anime announced on sunday that the series is receiving a",
+    )
   })
 
-  it("ignores a run of seven words", () => {
-    const output = "the staff for the spy family anime revealed something different"
+  it("ignores a run of fifteen words", () => {
+    const output = "the staff for the spy family anime announced on sunday that the series is receiving"
     expect(findVerbatimOverlap(SOURCE_TEXT, output)).toBeNull()
   })
 
   it("is punctuation and case insensitive", () => {
-    const output = "THE SERIES, is receiving a fourth season; as well as a new film!"
+    const output = "THE STAFF, for the Spy Family anime announced on Sunday; that the series is receiving a fourth season!"
     expect(findVerbatimOverlap(SOURCE_TEXT, output)).not.toBeNull()
   })
 
@@ -252,7 +258,7 @@ describe("rewriteArticle with a mocked Groq API", () => {
 
   it("retries when the answer copies the source, then gives up as failed", async () => {
     const copied = fillerArticle({
-      content: `${"the series is receiving a fourth season as well as a new film"} ${Array.from({ length: 140 }, (_u, i) => `token${i}`).join(" ")}`,
+      content: `${"the staff for the Spy Family anime announced on Sunday that the series is receiving a fourth season"} ${Array.from({ length: 140 }, (_u, i) => `token${i}`).join(" ")}`,
     })
     const fetchImpl = vi.fn(async () => groqReply(copied)) as unknown as typeof fetch
 

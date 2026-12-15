@@ -28,6 +28,8 @@ import { ReportError } from "@/components/blog/report-error"
 import { listPostUpdates } from "@/lib/studio/corrections"
 import { isPubliclyVisible } from "@/lib/studio/workflow"
 import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
+import { InlineMediaBlock } from "@/components/blog/inline-media"
+import { groupMediaByChunk, normalizeInlineMedia, splitContentChunks } from "@/lib/inline-media"
 import { StudioRenderer, extractHeadings, extractInfoboxes, type StudioDocument } from "@/components/studio/render/document"
 import { InfoboxCard } from "@/components/studio/render/infobox-card"
 import { MentionedList } from "@/components/studio/render/mentioned-list"
@@ -176,10 +178,10 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
     getTrendingPosts(5),
   ])
 
-  // Split the markdown into paragraphs
-  const paragraphs = post.content
-    .split("\n\n")
-    .filter((paragraph) => paragraph.trim().length > 0)
+  // Split the markdown into paragraphs. The publisher used the same helper to
+  // place in-body media, so a picture follows the paragraph it was written for.
+  const paragraphs = splitContentChunks(post.content)
+  const inlineMedia = groupMediaByChunk(normalizeInlineMedia(post.inline_media), paragraphs.length)
 
   return (
     <div className="flex min-h-dvh flex-col">
@@ -469,6 +471,8 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                       ) : (
                         <LegacyPostMarkdown markdown={paragraph} />
                       )}
+
+                      <InlineMediaBlock items={inlineMedia.get(index + 1) ?? []} />
 
                       {(index + 1) % 4 === 0 && index !== paragraphs.length - 1 && (
                         <div className="my-8 not-prose">

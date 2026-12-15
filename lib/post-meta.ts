@@ -34,6 +34,11 @@ export type Post = {
   source_url?: string | null
   /** Canonical ProseMirror doc for studio-authored posts. Null for old posts. */
   content_json?: unknown
+  /**
+   * In-body pictures and YouTube players for a rewritten news post, each one
+   * tagged with the paragraph it follows. Null on every other post.
+   */
+  inline_media?: unknown
   /** Set on posts published through the contributor program. */
   contributor_id?: number | null
   submission_id?: number | null

@@ -5,6 +5,7 @@ import type { RewrittenArticle } from "./rewrite"
 import { countWords } from "./rewrite"
 import { normalizeCopyResult, type CopyImageLike } from "./image"
 import { remoteCoverFallback } from "./image-hosts"
+import { assignChunks, splitContentChunks } from "@/lib/inline-media"
 
 /**
  * Turns a rewritten ingest row into a published blog post.
@@ -134,11 +135,32 @@ export async function publishIngestRow(row: IngestRow, deps: PublishDeps): Promi
       sourceUrl: row.source_url,
     })
 
+    /*
+     * In-body media is written AFTER the post exists and is never allowed to
+     * fail the publish: the column is optional (docs/sql/news-inline-media.sql)
+     * and an article without pictures is still a correct article. The chunk
+     * positions are fixed here, against the rewritten body, so the reader does
+     * no arithmetic and an edited body cannot shift them silently.
+     */
+    const inlineMedia = assignChunks(article.media ?? [], splitContentChunks(article.content).length)
+    if (inlineMedia.length && store.setPostInlineMedia) {
+      try {
+        await store.setPostInlineMedia(created.id, inlineMedia)
+      } catch (error) {
+        deps.log?.(
+          `news: inline media not stored for post ${created.id} (${
+            error instanceof Error ? error.message : String(error)
+          })`,
+        )
+      }
+    }
+
     // Publishing wins; a cover problem is recorded but never blocks the post.
     await store.setStatus(row.id, "published", { postId: created.id, error: imageReason })
     deps.log?.(
       `news: published guid=${row.guid} post=${created.id} slug=${created.slug}` +
-        (imageReason ? ` (image: ${imageReason})` : ""),
+        (imageReason ? ` (image: ${imageReason})` : "") +
+        (inlineMedia.length ? ` (inline media: ${inlineMedia.length})` : ""),
     )
     return {
       ok: true,
