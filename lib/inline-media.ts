@@ -19,6 +19,17 @@ export const MAX_CAPTION_CHARS = 240
 export const MAX_CREDIT_CHARS = 240
 export const MAX_MEDIA_ITEMS = MAX_INLINE_IMAGES + MAX_INLINE_VIDEOS
 
+/**
+ * How the source page laid a picture out. ANN floats its portrait key visuals
+ * with <figure class="fright">, so the text runs beside them; everything else
+ * is a full-width block. Only "left" and "right" survive normalisation.
+ */
+export type MediaAlign = "left" | "right"
+
+export function normalizeAlign(value: unknown): MediaAlign | undefined {
+  return value === "left" || value === "right" ? value : undefined
+}
+
 export type InlineMedia = {
   kind: "image" | "video"
   /** Cloudinary URL for an image. Empty for a video, which is identified by id. */
@@ -29,6 +40,8 @@ export type InlineMedia = {
   alt?: string
   caption?: string | null
   credit?: string | null
+  /** Floated picture from the source page. Full width when absent. */
+  align?: MediaAlign
   /** Source position, 0..1. Set by the extractor. */
   afterFraction?: number
   /** Rewritten-paragraph index this follows. Set by the publisher. */
@@ -161,6 +174,7 @@ export function normalizeInlineMedia(value: unknown): InlineMedia[] {
       alt: clip(record.alt, MAX_CAPTION_CHARS),
       caption: clip(record.caption, MAX_CAPTION_CHARS) || null,
       credit: clip(record.credit, MAX_CREDIT_CHARS) || null,
+      align: normalizeAlign(record.align),
       afterFraction: fraction(record.afterFraction) ?? undefined,
       afterChunk: chunkIndex(record.afterChunk) ?? undefined,
     })

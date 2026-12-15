@@ -306,6 +306,21 @@ function cleanText(input: string): string {
 }
 
 /**
+ * ANN floats a portrait key visual beside the copy with <figure class="fright">
+ * (and occasionally fleft). Anything else is a full-width block, so the reader
+ * only wraps text when the source did.
+ */
+const FLOAT_RIGHT = /(^|\s)(fright|float-?right|align-?right|pull-?right)(\s|$)/i
+const FLOAT_LEFT = /(^|\s)(fleft|float-?left|align-?left|pull-?left)(\s|$)/i
+
+export function alignFromClass(className: string | undefined | null): "left" | "right" | undefined {
+  if (!className) return undefined
+  if (FLOAT_RIGHT.test(className)) return "right"
+  if (FLOAT_LEFT.test(className)) return "left"
+  return undefined
+}
+
+/**
  * Pure HTML → article text extractor (unit tested).
  * ANN wraps news copy in `.KonaBody .meat`; we fall back to <article>/<main>
  * so a future redesign degrades instead of breaking.
@@ -365,7 +380,14 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
     // The cover already shows the lede picture; showing it twice is noise.
     if (src && src !== ogImage) {
       const caption = cleanText(node.find("figcaption").not(".credit").first().text())
-      const credit = cleanText(node.find(".credit").first().text())
+      // ANN prints the source line and the copyright as two .credit captions;
+      // keep both, in order, as one credit.
+      const credit = node
+        .find(".credit")
+        .map((_i, element) => cleanText($(element).text()))
+        .get()
+        .filter(Boolean)
+        .join(" — ")
       const alt = cleanText(img.attr("alt") ?? "")
       return {
         kind: "image",
@@ -373,6 +395,7 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
         alt: alt || caption,
         caption: caption || null,
         credit: credit || null,
+        align: alignFromClass(node.attr("class") ?? img.attr("class")),
       }
     }
 

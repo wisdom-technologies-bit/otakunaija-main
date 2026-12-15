@@ -30,6 +30,19 @@ This adds body media without letting the model anywhere near it.
    `EmbedFacade`, which loads nothing until the reader taps play. No raw HTML is
    ever produced, so the legacy `rehype-raw` renderer is not a risk here.
 
+## Floated pictures
+
+ANN floats its portrait key visuals with `<figure class="fright">` (occasionally
+`fleft`), and the copy runs beside them. The extractor reads that class into
+`align` ("left" or "right"; anything else is dropped by `normalizeAlign`), and
+the reader turns it into a 280px column floated right at `lg` and above. Below
+`lg` the picture is a normal full-width block, so nothing is squeezed on a
+phone. Full-width figures carry `clear-both`, and the body ends with an empty
+`clear-both`, so a float can never run into the source box.
+
+This is why the legacy body renders paragraphs as siblings rather than one
+`<div>` per paragraph: a float only wraps text that shares its flow.
+
 ## Why it cannot break auto-publish
 
 - The model never emits media. It writes text; positions come from the extractor.
@@ -43,6 +56,8 @@ This adds body media without letting the model anywhere near it.
 
 ## Limits
 
+- A float is only as good as the source layout: an ANN article that floats a
+  landscape picture still gets the same 280px column.
 - Two pictures and one video per article (`lib/inline-media.ts`). Image copies
   run in parallel, and each one has the 15s timeout in `lib/news/image.ts`,
   inside a run that stops itself at 45s.

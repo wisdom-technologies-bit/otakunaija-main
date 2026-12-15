@@ -1,3 +1,4 @@
+import { Fragment } from "react"
 import type { Metadata } from "next"
 import Image from "next/image"
 import Link from "next/link"
@@ -464,8 +465,11 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                   className="mt-8 prose-anime prose prose-invert max-w-none prose-sm md:prose-base"
                 >
 
+                  {/* Paragraphs are siblings, not wrapped in a div each: a
+                      picture the source floated can only wrap the text that
+                      follows it if both share one flow. */}
                   {paragraphs.map((paragraph, index) => (
-                    <div key={index}>
+                    <Fragment key={index}>
                       {isContributorPost ? (
                         <ContributorMarkdown markdown={paragraph} />
                       ) : (
@@ -480,8 +484,10 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                         </div>
                       )}
 
-                    </div>
+                    </Fragment>
                   ))}
+                  {/* Stops a floated picture from running into the source box. */}
+                  <div className="clear-both" aria-hidden="true" />
 
                 </div>
               )}

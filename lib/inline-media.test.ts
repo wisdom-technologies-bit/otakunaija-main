@@ -116,6 +116,26 @@ describe("normalizeInlineMedia", () => {
   })
 })
 
+describe("align", () => {
+  it("keeps a left or right float and drops anything else", () => {
+    const [right] = normalizeInlineMedia([{ kind: "image", src: "https://x.test/a.jpg", align: "right" }])
+    expect(right.align).toBe("right")
+
+    const [left] = normalizeInlineMedia([{ kind: "image", src: "https://x.test/b.jpg", align: "left" }])
+    expect(left.align).toBe("left")
+
+    for (const junk of ["center", "RIGHT", 1, null, { side: "right" }]) {
+      const [item] = normalizeInlineMedia([{ kind: "image", src: "https://x.test/c.jpg", align: junk }])
+      expect(item.align).toBeUndefined()
+    }
+  })
+
+  it("survives capping and chunk assignment", () => {
+    const assigned = assignChunks([image("https://x.test/d.jpg", { align: "right" })], 5)
+    expect(assigned[0]).toMatchObject({ align: "right", afterChunk: 1 })
+  })
+})
+
 describe("splitContentChunks", () => {
   it("matches the reader's paragraph split", () => {
     expect(splitContentChunks("one\n\ntwo\n\n\n\nthree\n\n")).toEqual(["one", "two", "three"])

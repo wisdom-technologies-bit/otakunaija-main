@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { extractArticle } from "./ann"
+import { alignFromClass, extractArticle } from "./ann"
 
 const ARTICLE = `<!doctype html>
 <html><head>
@@ -99,5 +99,58 @@ describe("extractArticle media", () => {
     const result = extractArticle(html, "https://www.animenewsnetwork.com/news/x/.1")
     if (!result.ok) return
     expect(result.data.media ?? []).toEqual([])
+  })
+})
+
+const FLOATED = `<!doctype html>
+<html><head>
+  <meta property="og:title" content="Golden Kamuy Final Arc Heads to Theatres">
+  <meta property="og:image" content="https://cdn.animenewsnetwork.com/thumbnails/crop600x315/kamuy.jpg">
+</head>
+<body>
+  <div class="KonaBody">
+    <div class="meat">
+      <p>The final arc of the Golden Kamuy anime will play in Japanese theatres from March 26 before its television broadcast later in the spring season.</p>
+      <figure class="fright">
+        <img src="//cdn.animenewsnetwork.com/inline/kamuy-runaway.jpg" alt="Golden Kamuy Runaway Train arc">
+        <figcaption class="credit">Image via <a href="https://kamuy-anime.com/">Golden Kamuy anime's website</a></figcaption>
+        <figcaption class="credit copyright"><div class="text">© Satoru Noda/SHUEISHA, GOLDEN KAMUY Project</div></figcaption>
+      </figure>
+      <p>The staff returns from the previous season, with Hitoshi Nanba directing and Noboru Takagi handling the series scripts at Geno Studio.</p>
+      <figure>
+        <img src="//cdn.animenewsnetwork.com/inline/kamuy-wide.jpg" alt="Wide key visual">
+        <figcaption class="credit">Image via the anime's website</figcaption>
+      </figure>
+      <p>The manga ran in Shueisha's Weekly Young Jump and the final compiled volume shipped in Japan earlier this year.</p>
+    </div>
+  </div>
+</body></html>`
+
+describe("floated pictures", () => {
+  it("reads ANN's float class and keeps both credit lines", () => {
+    const result = extractArticle(FLOATED, "https://www.animenewsnetwork.com/news/x/.1")
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const [portrait, wide] = result.data.media ?? []
+    expect(portrait).toMatchObject({
+      kind: "image",
+      src: "https://cdn.animenewsnetwork.com/inline/kamuy-runaway.jpg",
+      align: "right",
+      credit: "Image via Golden Kamuy anime's website — © Satoru Noda/SHUEISHA, GOLDEN KAMUY Project",
+    })
+    // A plain figure stays full width: no align, so no wrap.
+    expect(wide.align).toBeUndefined()
+  })
+
+  it("only trusts the class names that mean a float", () => {
+    expect(alignFromClass("fright")).toBe("right")
+    expect(alignFromClass("KonaBody fright wide")).toBe("right")
+    expect(alignFromClass("fleft")).toBe("left")
+    expect(alignFromClass("alignright")).toBe("right")
+    expect(alignFromClass("figure")).toBeUndefined()
+    expect(alignFromClass(undefined)).toBeUndefined()
+    // A word that merely contains "fright" is not a float.
+    expect(alignFromClass("frightful")).toBeUndefined()
   })
 })
