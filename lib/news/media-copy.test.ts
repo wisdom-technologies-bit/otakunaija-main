@@ -37,3 +37,43 @@ describe("prepareMedia", () => {
     expect(copyImage).not.toHaveBeenCalled()
   })
 })
+
+describe("prepareMedia galleries", () => {
+  const gallery = {
+    kind: "gallery" as const,
+    src: "https://cdn.animenewsnetwork.com/inline/a.jpg",
+    items: [
+      { src: "https://cdn.animenewsnetwork.com/inline/a.jpg", alt: "A" },
+      { src: "https://cdn.animenewsnetwork.com/inline/blocked.jpg", alt: "B" },
+      { src: "https://cdn.animenewsnetwork.com/inline/c.jpg", alt: "C" },
+    ],
+    afterFraction: 0.4,
+  }
+
+  it("copies every picture in the gallery and drops the ones that fail", async () => {
+    const copyImage = vi.fn(async (url: string | null) =>
+      url && url.includes("blocked") ? { error: "image_http_403" } : { url: `https://res.cloudinary.com/demo/${url?.split("/").pop()}` },
+    )
+    const [prepared] = await prepareMedia([gallery], copyImage, vi.fn())
+
+    expect(prepared.kind).toBe("gallery")
+    expect(prepared.items?.map((picture) => picture.src)).toEqual([
+      "https://res.cloudinary.com/demo/a.jpg",
+      "https://res.cloudinary.com/demo/c.jpg",
+    ])
+    expect(prepared.afterFraction).toBeCloseTo(0.4, 5)
+  })
+
+  it("publishes a gallery that lost all but one picture as that picture", async () => {
+    const copyImage = vi.fn(async (url: string | null) =>
+      url && url.includes("blocked") ? null : url && !url.includes("/c.jpg") ? { url: "https://res.cloudinary.com/demo/a.jpg" } : null,
+    )
+    const [prepared] = await prepareMedia([gallery], copyImage, vi.fn())
+    expect(prepared).toMatchObject({ kind: "image", src: "https://res.cloudinary.com/demo/a.jpg", alt: "A" })
+  })
+
+  it("drops a gallery when no picture survives", async () => {
+    const prepared = await prepareMedia([gallery], async () => null, vi.fn())
+    expect(prepared).toEqual([])
+  })
+})

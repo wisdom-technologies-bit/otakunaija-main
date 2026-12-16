@@ -319,6 +319,58 @@
 }
 
 /*
+ * Stepping through a gallery, still without JavaScript.
+ *
+ * The arrows and the counter live inside the `:target` overlay and are links to
+ * the neighbouring overlay's id, so the browser's own fragment navigation is
+ * the whole mechanism.
+ */
+.reader-lightbox-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.14);
+  color: #fff;
+  font-size: 1.5rem;
+  line-height: 1;
+  text-decoration: none;
+}
+.reader-lightbox-prev {
+  left: 0.75rem;
+}
+.reader-lightbox-next {
+  right: 0.75rem;
+}
+.reader-lightbox-nav:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.reader-lightbox-count {
+  position: absolute;
+  bottom: 0.9rem;
+  left: 50%;
+  transform: translateX(-50%);
+  color: rgb(255 255 255 / 0.75);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+}
+.reader-lightbox-caption {
+  position: absolute;
+  bottom: 2.1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(60ch, 90vw);
+  color: rgb(255 255 255 / 0.85);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+/*
  * Spoilers, including one inside another.
  *
  * A nested spoiler used to look identical to its parent, so a reader who opened

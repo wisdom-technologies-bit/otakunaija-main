@@ -3,6 +3,7 @@ import {
   assignChunks,
   capMedia,
   chunkForFraction,
+  groupGalleries,
   groupMediaByChunk,
   normalizeInlineMedia,
   parseVimeoId,
@@ -76,19 +77,31 @@ describe("parseVimeoId", () => {
 })
 
 describe("capMedia", () => {
-  it("keeps at most two pictures and one video", () => {
+  it("keeps every picture but only one player", () => {
     const capped = capMedia([
       image("https://a/1.jpg"),
       image("https://a/2.jpg"),
       image("https://a/3.jpg"),
+      image("https://a/4.jpg"),
       video("dQw4w9WgXcQ"),
       video("aaaaaaaaaaa"),
     ])
-    expect(capped.map((item) => item.kind)).toEqual(["image", "image", "video"])
     expect(capped.filter((item) => item.kind === "image").map((item) => item.src)).toEqual([
       "https://a/1.jpg",
       "https://a/2.jpg",
+      "https://a/3.jpg",
+      "https://a/4.jpg",
     ])
+    expect(capped.filter((item) => item.kind === "video")).toHaveLength(1)
+  })
+
+  it("keeps a gallery and drops one with a single picture", () => {
+    const capped = capMedia([
+      { kind: "gallery", src: "https://a/1.jpg", items: [{ src: "https://a/1.jpg" }, { src: "https://a/2.jpg" }] },
+      { kind: "gallery", src: "https://a/3.jpg", items: [{ src: "https://a/3.jpg" }] },
+    ])
+    expect(capped).toHaveLength(1)
+    expect(capped[0].kind).toBe("gallery")
   })
 
   it("drops the same picture twice and an incomplete item", () => {
@@ -163,6 +176,72 @@ describe("align", () => {
   it("survives capping and chunk assignment", () => {
     const assigned = assignChunks([image("https://x.test/d.jpg", { align: "right" })], 5)
     expect(assigned[0]).toMatchObject({ align: "right", afterChunk: 1 })
+  })
+})
+
+describe("groupGalleries", () => {
+  it("turns pictures that sit together into one gallery", () => {
+    const grouped = groupGalleries([
+      { item: image("https://a/1.jpg", { caption: "one" }), fraction: 0.2 },
+      { item: image("https://a/2.jpg"), fraction: 0.2 },
+      { item: image("https://a/3.jpg"), fraction: 0.2 },
+    ])
+    expect(grouped).toHaveLength(1)
+    expect(grouped[0]).toMatchObject({ kind: "gallery", src: "https://a/1.jpg", afterFraction: 0.2 })
+    expect(grouped[0].items?.map((picture) => picture.src)).toEqual([
+      "https://a/1.jpg",
+      "https://a/2.jpg",
+      "https://a/3.jpg",
+    ])
+  })
+
+  it("keeps a lone picture as a picture, and copy between pictures splits them", () => {
+    const grouped = groupGalleries([
+      { item: image("https://a/1.jpg"), fraction: 0.1 },
+      { item: image("https://a/2.jpg"), fraction: 0.4 },
+      { item: image("https://a/3.jpg"), fraction: 0.4 },
+    ])
+    expect(grouped.map((item) => item.kind)).toEqual(["image", "gallery"])
+    expect(grouped[0].afterFraction).toBeCloseTo(0.1, 5)
+  })
+
+  it("never puts a floated picture in a gallery", () => {
+    const grouped = groupGalleries([
+      { item: image("https://a/float.jpg", { align: "right" }), fraction: 0.3 },
+      { item: image("https://a/1.jpg"), fraction: 0.3 },
+    ])
+    expect(grouped.map((item) => item.kind)).toEqual(["image", "image"])
+    expect(grouped[0].align).toBe("right")
+  })
+
+  it("keeps the player's place and every picture around it", () => {
+    const grouped = groupGalleries([
+      { item: image("https://a/1.jpg"), fraction: 0.1 },
+      { item: video("dQw4w9WgXcQ"), fraction: 0.5 },
+      { item: image("https://a/2.jpg"), fraction: 0.9 },
+    ])
+    expect(grouped.map((item) => item.kind)).toEqual(["image", "video", "image"])
+    expect(grouped[1].afterFraction).toBeCloseTo(0.5, 5)
+  })
+})
+
+describe("normalizeInlineMedia galleries", () => {
+  it("keeps a gallery and drops broken pictures inside it", () => {
+    const [gallery] = normalizeInlineMedia([
+      {
+        kind: "gallery",
+        items: [{ src: "https://a/1.jpg" }, { src: "javascript:alert(1)" }, { src: "https://a/2.jpg" }, { src: "https://a/2.jpg" }],
+        afterChunk: 2,
+      },
+    ])
+    expect(gallery.kind).toBe("gallery")
+    expect(gallery.items?.map((picture) => picture.src)).toEqual(["https://a/1.jpg", "https://a/2.jpg"])
+    expect(gallery.afterChunk).toBe(2)
+  })
+
+  it("publishes a gallery that lost all but one picture as that picture", () => {
+    const [only] = normalizeInlineMedia([{ kind: "gallery", items: [{ src: "https://a/1.jpg", alt: "poster" }] }])
+    expect(only).toMatchObject({ kind: "image", src: "https://a/1.jpg", alt: "poster" })
   })
 })
 

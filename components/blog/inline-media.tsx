@@ -1,5 +1,6 @@
+import { ArticleGallery } from "@/components/blog/article-gallery"
 import { EmbedFacade } from "@/components/studio/render/embed-facade"
-import type { InlineMedia } from "@/lib/inline-media"
+import type { GalleryImage, InlineMedia } from "@/lib/inline-media"
 
 /**
  * The pictures and players a rewritten news post brought with it.
@@ -17,12 +18,26 @@ function cloudinarySrcSet(src: string): string | null {
     .join(", ")
 }
 
+/** Stable id for a gallery's overlay anchors, derived from its pictures. */
+function galleryId(images: GalleryImage[]): string {
+  const key = images.map((image) => image.src).join("|")
+  let hash = 0
+  for (let index = 0; index < key.length; index += 1) hash = (hash * 31 + key.charCodeAt(index)) | 0
+  return `gallery-${Math.abs(hash).toString(36)}`
+}
+
 export function InlineMediaBlock({ items }: { items: InlineMedia[] }) {
   if (!items.length) return null
 
   return (
     <>
       {items.map((item, index) => {
+        if (item.kind === "gallery") {
+          const images = item.items ?? []
+          if (images.length < 2) return null
+          return <ArticleGallery key={`gallery-${index}`} id={galleryId(images)} images={images} />
+        }
+
         if (item.kind === "video") {
           if (!item.id) return null
           return (

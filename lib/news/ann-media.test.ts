@@ -185,3 +185,53 @@ describe("Vimeo in the body", () => {
     })
   })
 })
+
+function articleWithFigures(figures: string): string {
+  return `<!doctype html>
+<html><head>
+  <meta property="og:title" content="Necromancer Isekai Reveals Key Visuals">
+  <meta property="og:image" content="https://cdn.animenewsnetwork.com/thumbnails/crop600x315/necromancer.jpg">
+</head>
+<body>
+  <div class="KonaBody">
+    <div class="meat">
+      <p>The staff for the Necromancer Isekai anime revealed key visuals on Monday, one for each of the show's main characters.</p>
+      ${figures}
+      <p>The series premieres in January and stars Maaya Uchida, with Masahiko Komino directing at I-a-unch BOX.</p>
+    </div>
+  </div>
+</body></html>`
+}
+
+const FIVE = Array.from(
+  { length: 5 },
+  (_unused, index) => `<figure><img src="//cdn.animenewsnetwork.com/inline/kv${index + 1}.jpg" alt="Key visual ${index + 1}"></figure>`,
+).join("")
+
+describe("galleries", () => {
+  it("turns consecutive figures into one gallery and keeps every picture", () => {
+    const result = extractArticle(articleWithFigures(FIVE), "https://www.animenewsnetwork.com/news/x/.1")
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const media = result.data.media ?? []
+    expect(media).toHaveLength(1)
+    expect(media[0].kind).toBe("gallery")
+    expect(media[0].items).toHaveLength(5)
+    expect(media[0].items?.[4].src).toBe("https://cdn.animenewsnetwork.com/inline/kv5.jpg")
+  })
+
+  it("has no ceiling on how many pictures it takes in", () => {
+    const many = Array.from(
+      { length: 14 },
+      (_unused, index) => `<figure><img src="//cdn.animenewsnetwork.com/inline/p${index}.jpg" alt="Picture ${index}"></figure>`,
+    ).join("")
+    const result = extractArticle(articleWithFigures(many), "https://www.animenewsnetwork.com/news/x/.1")
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const media = result.data.media ?? []
+    const pictures = media.flatMap((item) => (item.kind === "gallery" ? item.items ?? [] : item.kind === "image" ? [item] : []))
+    expect(pictures).toHaveLength(14)
+  })
+})

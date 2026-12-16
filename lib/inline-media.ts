@@ -13,11 +13,12 @@
  * The rewrite changes the number of paragraphs, so a source index would drift.
  */
 
-export const MAX_INLINE_IMAGES = 2
+/** Pictures are not capped: every one the source carries is kept. */
 export const MAX_INLINE_VIDEOS = 1
 export const MAX_CAPTION_CHARS = 240
 export const MAX_CREDIT_CHARS = 240
-export const MAX_MEDIA_ITEMS = MAX_INLINE_IMAGES + MAX_INLINE_VIDEOS
+/** Pictures that sit together in the source become one gallery. */
+export const GALLERY_MIN_IMAGES = 2
 
 /**
  * How the source page laid a picture out. ANN floats its portrait key visuals
@@ -30,10 +31,22 @@ export function normalizeAlign(value: unknown): MediaAlign | undefined {
   return value === "left" || value === "right" ? value : undefined
 }
 
-export type InlineMedia = {
-  kind: "image" | "video"
-  /** Cloudinary URL for an image. Empty for a video, which is identified by id. */
+export type GalleryImage = {
   src: string
+  alt?: string
+  caption?: string | null
+  credit?: string | null
+}
+
+export type InlineMedia = {
+  kind: "image" | "video" | "gallery"
+  /**
+   * Cloudinary URL for an image, empty for a video (identified by id), and the
+   * first picture for a gallery, so it can be keyed and deduped.
+   */
+  src: string
+  /** Pictures in a gallery. Absent for every other kind. */
+  items?: GalleryImage[]
   /** The providers EmbedFacade can render. Anything else is dropped. */
   provider?: "youtube" | "vimeo"
   id?: string
@@ -111,30 +124,83 @@ export function parseYouTubeId(input: string | null | undefined): string | null 
   return null
 }
 
-/** Keeps the first `MAX_INLINE_IMAGES` pictures and `MAX_INLINE_VIDEOS` videos. */
+/**
+ * Keeps every picture, at most `MAX_INLINE_VIDEOS` players, and drops repeats.
+ * Pictures used to be capped at two; a report with a key-visual dump lost the
+ * rest, so the cap is gone and a run of pictures becomes a gallery instead.
+ */
 export function capMedia(items: InlineMedia[]): InlineMedia[] {
   const out: InlineMedia[] = []
-  let images = 0
-  let videos = 0
   const seen = new Set<string>()
+  let videos = 0
 
   for (const item of items) {
-    const key = item.kind === "video" ? `v:${item.id ?? ""}` : `i:${item.src}`
-    if (!key.endsWith(":") && seen.has(key)) continue
-
     if (item.kind === "video") {
       if (videos >= MAX_INLINE_VIDEOS || !item.id) continue
       videos += 1
-    } else {
-      if (images >= MAX_INLINE_IMAGES || !item.src) continue
-      images += 1
+    } else if (item.kind === "gallery") {
+      if ((item.items?.length ?? 0) < GALLERY_MIN_IMAGES) continue
+    } else if (!item.src) {
+      continue
     }
 
+    const key = mediaKey(item)
+    if (seen.has(key)) continue
     seen.add(key)
     out.push(item)
-    if (out.length >= MAX_MEDIA_ITEMS) break
   }
 
+  return out
+}
+
+function mediaKey(item: InlineMedia): string {
+  if (item.kind === "video") return `v:${item.provider ?? "youtube"}:${item.id ?? ""}`
+  if (item.kind === "gallery") return `g:${(item.items ?? []).map((picture) => picture.src).join("|")}`
+  return `i:${item.src}`
+}
+
+/**
+ * Turns runs of pictures that sit together in the source into one gallery.
+ * `fraction` is the share of the source copy that came before the picture, so
+ * two figures with no paragraph between them carry the same value and join.
+ * A floated picture never joins: it is laid out beside the text, not stacked.
+ */
+export function groupGalleries(entries: { item: InlineMedia; fraction: number }[]): InlineMedia[] {
+  const out: InlineMedia[] = []
+  let run: { item: InlineMedia; fraction: number }[] = []
+
+  const flush = () => {
+    if (!run.length) return
+    if (run.length >= GALLERY_MIN_IMAGES) {
+      out.push({
+        kind: "gallery",
+        src: run[0].item.src,
+        items: run.map(({ item }) => ({
+          src: item.src,
+          alt: item.alt,
+          caption: item.caption ?? null,
+          credit: item.credit ?? null,
+        })),
+        afterFraction: run[0].fraction,
+      })
+    } else {
+      out.push({ ...run[0].item, afterFraction: run[0].fraction })
+    }
+    run = []
+  }
+
+  for (const entry of entries) {
+    const stackable = entry.item.kind === "image" && !entry.item.align
+    if (!stackable) {
+      flush()
+      out.push({ ...entry.item, afterFraction: entry.fraction })
+      continue
+    }
+    if (run.length && run[0].fraction !== entry.fraction) flush()
+    run.push(entry)
+  }
+
+  flush()
   return out
 }
 
@@ -168,6 +234,30 @@ export function parseVimeoId(raw: string | null | undefined): { id: string; hash
   return hash ? { id, hash } : { id }
 }
 
+/** Pictures inside a gallery: same rules as a single one, minus the layout. */
+export function normalizeGalleryImages(value: unknown): GalleryImage[] {
+  if (!Array.isArray(value)) return []
+
+  const out: GalleryImage[] = []
+  const seen = new Set<string>()
+
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue
+    const record = entry as Record<string, unknown>
+    const src = typeof record.src === "string" ? record.src.trim() : ""
+    if (!/^https?:\/\//i.test(src) || seen.has(src)) continue
+    seen.add(src)
+    out.push({
+      src,
+      alt: clip(record.alt, MAX_CAPTION_CHARS),
+      caption: clip(record.caption, MAX_CAPTION_CHARS) || null,
+      credit: clip(record.credit, MAX_CREDIT_CHARS) || null,
+    })
+  }
+
+  return out
+}
+
 /**
  * Shape-checks anything read back from JSON (a stored rewrite, a posts row).
  * Unknown or malformed entries are dropped instead of reaching a renderer.
@@ -179,7 +269,8 @@ export function normalizeInlineMedia(value: unknown): InlineMedia[] {
   for (const entry of value) {
     if (!entry || typeof entry !== "object") continue
     const record = entry as Record<string, unknown>
-    const kind = record.kind === "video" ? "video" : record.kind === "image" ? "image" : null
+    const kind =
+      record.kind === "video" ? "video" : record.kind === "gallery" ? "gallery" : record.kind === "image" ? "image" : null
     if (!kind) continue
 
     if (kind === "video") {
@@ -201,6 +292,23 @@ export function normalizeInlineMedia(value: unknown): InlineMedia[] {
         afterFraction: fraction(record.afterFraction) ?? undefined,
         afterChunk: chunkIndex(record.afterChunk) ?? undefined,
       })
+      continue
+    }
+
+    if (kind === "gallery") {
+      const pictures = normalizeGalleryImages(record.items)
+      const timing = {
+        afterFraction: fraction(record.afterFraction) ?? undefined,
+        afterChunk: chunkIndex(record.afterChunk) ?? undefined,
+      }
+
+      // One surviving picture is just a picture, not a gallery.
+      if (pictures.length === 1) {
+        const [only] = pictures
+        out.push({ kind: "image", src: only.src, alt: only.alt, caption: only.caption, credit: only.credit, ...timing })
+      } else if (pictures.length >= GALLERY_MIN_IMAGES) {
+        out.push({ kind: "gallery", src: pictures[0].src, items: pictures, ...timing })
+      }
       continue
     }
 

@@ -19,22 +19,49 @@ export async function prepareMedia(
   const capped = capMedia(normalizeInlineMedia(items))
   if (!capped.length) return []
 
+  const copyOne = async (src: string): Promise<string | null> => {
+    try {
+      const result = await copyImage(src)
+      const url = typeof result === "string" ? result : result && "url" in result ? result.url : null
+      if (!url) log?.("media: picture could not be copied, dropping it")
+      return url
+    } catch (error) {
+      log?.(`media: picture copy threw (${error instanceof Error ? error.name : "unknown"})`)
+      return null
+    }
+  }
+
   const copied = await Promise.all(
     capped.map(async (item): Promise<InlineMedia | null> => {
       if (item.kind === "video") return item
 
-      try {
-        const result = await copyImage(item.src)
-        const url = typeof result === "string" ? result : result && "url" in result ? result.url : null
-        if (!url) {
-          log?.("media: picture could not be copied, dropping it")
-          return null
+      if (item.kind === "gallery") {
+        const pictures = await Promise.all(
+          (item.items ?? []).map(async (picture) => {
+            const url = await copyOne(picture.src)
+            return url ? { ...picture, src: url } : null
+          }),
+        )
+        const kept = pictures.filter((picture): picture is NonNullable<typeof picture> => picture !== null)
+        if (!kept.length) return null
+        // A gallery that lost all but one picture is published as that picture.
+        if (kept.length === 1) {
+          const [only] = kept
+          return {
+            kind: "image",
+            src: only.src,
+            alt: only.alt,
+            caption: only.caption,
+            credit: only.credit,
+            afterFraction: item.afterFraction,
+            afterChunk: item.afterChunk,
+          }
         }
-        return { ...item, src: url }
-      } catch (error) {
-        log?.(`media: picture copy threw (${error instanceof Error ? error.name : "unknown"})`)
-        return null
+        return { ...item, src: kept[0].src, items: kept }
       }
+
+      const url = await copyOne(item.src)
+      return url ? { ...item, src: url } : null
     }),
   )
 

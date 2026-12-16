@@ -1,6 +1,6 @@
 import { XMLParser } from "fast-xml-parser"
 import * as cheerio from "cheerio"
-import { capMedia, parseVimeoId, parseYouTubeId, type InlineMedia } from "@/lib/inline-media"
+import { capMedia, groupGalleries, parseVimeoId, parseYouTubeId, type InlineMedia } from "@/lib/inline-media"
 
 /**
  * Anime News Network reader.
@@ -474,8 +474,10 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
   }
 
   const total = Math.max(1, paragraphs.length)
+  // No cap on pictures: consecutive figures become one gallery, and every other
+  // picture keeps its own place.
   const media = capMedia(
-    found.map((item, index) => ({ ...item, afterFraction: (positions[index] ?? 0) / total })),
+    groupGalleries(found.map((item, index) => ({ item, fraction: (positions[index] ?? 0) / total }))),
   )
 
   return { ok: true, data: { url, title, imageUrl, paragraphs, text, media } }

@@ -45,6 +45,21 @@ phone. Full-width figures carry `clear-both`, and the body ends with an empty
 This is why the legacy body renders paragraphs as siblings rather than one
 `<div>` per paragraph: a float only wraps text that shares its flow.
 
+## Galleries
+
+`groupGalleries` (`lib/inline-media.ts`) turns consecutive pictures into one
+`gallery` item: two figures with no copy between them share the same
+`afterFraction`, and a floated picture never joins, because it is laid out
+beside the text rather than stacked. One picture on its own stays a picture, and
+a gallery that loses all but one picture at copy time is published as that
+picture.
+
+`ArticleGallery` (`components/blog/article-gallery.tsx`) draws a thumbnail grid
+and, for each picture, a `:target` overlay using the same `reader-lightbox`
+classes as the studio's reader figure. The arrows and the counter are links to
+the neighbouring overlay's id, so stepping through costs no JavaScript and the
+full-size picture is only downloaded when a reader opens it.
+
 ## Why it cannot break auto-publish
 
 - The model never emits media. It writes text; positions come from the extractor.
@@ -60,9 +75,14 @@ This is why the legacy body renders paragraphs as siblings rather than one
 
 - A float is only as good as the source layout: an ANN article that floats a
   landscape picture still gets the same 280px column.
-- Two pictures and one video per article (`lib/inline-media.ts`). Image copies
-  run in parallel, and each one has the 15s timeout in `lib/news/image.ts`,
-  inside a run that stops itself at 45s.
+- Pictures are not capped any more: every picture the source carries is kept.
+  A run of pictures that sit together in the source (no paragraph between them)
+  becomes one gallery instead of a stack of blocks. Players are still capped at
+  one per article.
+- Image copies run in parallel, and each one has the 15s timeout in
+  `lib/news/image.ts`, inside a run that stops itself at 45s. A source with a
+  very large picture dump therefore costs one Cloudinary upload per picture and
+  can push a run towards that 45s ceiling.
 - Image width and height are not stored yet, so an in-body picture has no
   reserved height. Storing the Cloudinary dimensions would remove that shift.
 - Only YouTube is supported, because `EmbedFacade` only renders YouTube and X.
