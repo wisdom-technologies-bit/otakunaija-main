@@ -18,8 +18,11 @@ This adds body media without letting the model anywhere near it.
 2. **Copy** (`lib/news/media-copy.ts`). Each picture is uploaded to Cloudinary
    with the same helper the cover uses (ANN's CDN 403s hotlinks, so the request
    carries the ANN `Referer`). A picture that cannot be copied is dropped. Videos
-   keep only the provider and its id: YouTube (`parseYouTubeId`) or Vimeo
-   (`parseVimeoId`, including the hash an unlisted video needs).
+   keep only the provider and its id: YouTube (`parseYouTubeId`), Vimeo
+   (`parseVimeoId`, including the hash an unlisted video needs), X
+   (`parseTweetId`, from the iframe or the standard `blockquote.twitter-tweet`)
+   and Instagram (`parseInstagramId`). A tweet's words are the author's, not our
+   copy, so the blockquote is replaced by the embed instead of being read.
 3. **Store** (`lib/news/store.ts`). Media travels inside the `news_ingest.rewritten`
    JSON, so a row rewritten in one run and published in the next keeps it.
 4. **Publish** (`lib/news/publish.ts`). `afterFraction` becomes `afterChunk`, a
@@ -27,9 +30,11 @@ This adds body media without letting the model anywhere near it.
    `splitContentChunks` helper the reader uses. The write is a separate,
    best-effort `UPDATE posts SET inline_media` after the post exists.
 5. **Render** (`components/blog/inline-media.tsx`). Images are our Cloudinary
-   URLs in a `<figure>`; video is a YouTube or Vimeo id rendered by the existing
-   `EmbedFacade`, which loads nothing until the reader taps play (Vimeo plays
-   through `player.vimeo.com` with `dnt=1`). No raw HTML is
+   URLs in a `<figure>`; a player or a social post is an id rendered by the
+   existing `EmbedFacade`, which loads nothing until the reader taps play. Vimeo
+   plays through `player.vimeo.com` with `dnt=1`; X and Instagram get a portrait
+   frame instead of a 16:9 box. One player per provider is kept, and posts are
+   not capped, because a post is a link rather than a player. No raw HTML is
    ever produced, so the legacy `rehype-raw` renderer is not a risk here.
 
 ## Floated pictures

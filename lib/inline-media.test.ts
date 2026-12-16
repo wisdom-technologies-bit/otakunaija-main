@@ -6,6 +6,8 @@ import {
   groupGalleries,
   groupMediaByChunk,
   normalizeInlineMedia,
+  parseInstagramId,
+  parseTweetId,
   parseVimeoId,
   parseYouTubeId,
   splitContentChunks,
@@ -73,6 +75,57 @@ describe("parseVimeoId", () => {
 
     // A Vimeo id can never fall through as a YouTube id.
     expect(normalizeInlineMedia([{ kind: "video", provider: "vimeo", id: "abc" }])).toEqual([])
+  })
+})
+
+describe("social embeds", () => {
+  it("reads an X status from every shape ANN uses", () => {
+    expect(parseTweetId("https://twitter.com/otakunaija/status/1234567890123")).toBe("1234567890123")
+    expect(parseTweetId("https://x.com/someone/status/9876543210987?s=20")).toBe("9876543210987")
+    expect(parseTweetId("https://platform.twitter.com/embed/Tweet.html?id=1122334455&dnt=true")).toBe("1122334455")
+    expect(parseTweetId("1122334455")).toBe("1122334455")
+  })
+
+  it("refuses anything that is not a status", () => {
+    expect(parseTweetId("https://x.com/otakunaija")).toBeNull()
+    expect(parseTweetId("https://example.com/status/123")).toBeNull()
+    expect(parseTweetId("")).toBeNull()
+  })
+
+  it("reads an Instagram shortcode and refuses a profile", () => {
+    expect(parseInstagramId("https://www.instagram.com/p/Cx1y2Z3aBcD/")).toBe("Cx1y2Z3aBcD")
+    expect(parseInstagramId("https://instagram.com/reel/Cx1y2Z3aBcD/embed")).toBe("Cx1y2Z3aBcD")
+    expect(parseInstagramId("https://www.instagram.com/otakunaija/")).toBeNull()
+    expect(parseInstagramId("https://example.com/p/abc/")).toBeNull()
+  })
+
+  it("keeps a tweet and an Instagram post through normalisation", () => {
+    const kept = normalizeInlineMedia([
+      { kind: "video", provider: "x", id: "1234567890123" },
+      { kind: "video", provider: "instagram", id: "Cx1y2Z3aBcD" },
+    ])
+    expect(kept.map((item) => item.provider)).toEqual(["x", "instagram"])
+  })
+
+  it("drops a social post with a junk id", () => {
+    expect(normalizeInlineMedia([{ kind: "video", provider: "x", id: "not-an-id" }])).toEqual([])
+  })
+})
+
+describe("capMedia providers", () => {
+  it("allows one YouTube, one Vimeo and any number of posts", () => {
+    const capped = capMedia([
+      video("dQw4w9WgXcQ"),
+      video("aaaaaaaaaaa", { provider: "vimeo" }),
+      video("1111111111111", { provider: "x" }),
+      video("2222222222222", { provider: "x" }),
+    ])
+    expect(capped.map((item) => item.provider)).toEqual(["youtube", "vimeo", "x", "x"])
+  })
+
+  it("still keeps only the first of two videos from the same provider", () => {
+    const capped = capMedia([video("dQw4w9WgXcQ"), video("aaaaaaaaaaa")])
+    expect(capped).toHaveLength(1)
   })
 })
 

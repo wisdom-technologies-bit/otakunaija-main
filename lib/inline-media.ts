@@ -38,6 +38,15 @@ export type GalleryImage = {
   credit?: string | null
 }
 
+/** Everything the click-to-load facade knows how to draw. */
+export type MediaProvider = "youtube" | "vimeo" | "x" | "instagram"
+
+export const MEDIA_PROVIDERS: MediaProvider[] = ["youtube", "vimeo", "x", "instagram"]
+
+export function isMediaProvider(value: unknown): value is MediaProvider {
+  return typeof value === "string" && (MEDIA_PROVIDERS as string[]).includes(value)
+}
+
 export type InlineMedia = {
   kind: "image" | "video" | "gallery"
   /**
@@ -48,7 +57,7 @@ export type InlineMedia = {
   /** Pictures in a gallery. Absent for every other kind. */
   items?: GalleryImage[]
   /** The providers EmbedFacade can render. Anything else is dropped. */
-  provider?: "youtube" | "vimeo"
+  provider?: MediaProvider
   id?: string
   /** Vimeo's unlisted-video hash, when the source link carries one. */
   hash?: string
@@ -132,12 +141,17 @@ export function parseYouTubeId(input: string | null | undefined): string | null 
 export function capMedia(items: InlineMedia[]): InlineMedia[] {
   const out: InlineMedia[] = []
   const seen = new Set<string>()
-  let videos = 0
+  /** One player per provider. A tweet is a link, not a player, so it is not capped. */
+  const players = new Set<MediaProvider>()
 
   for (const item of items) {
     if (item.kind === "video") {
-      if (videos >= MAX_INLINE_VIDEOS || !item.id) continue
-      videos += 1
+      if (!item.id) continue
+      const provider: MediaProvider = isMediaProvider(item.provider) ? item.provider : "youtube"
+      if (provider === "youtube" || provider === "vimeo") {
+        if (players.has(provider)) continue
+        players.add(provider)
+      }
     } else if (item.kind === "gallery") {
       if ((item.items?.length ?? 0) < GALLERY_MIN_IMAGES) continue
     } else if (!item.src) {
@@ -259,6 +273,58 @@ export function normalizeGalleryImages(value: unknown): GalleryImage[] {
 }
 
 /**
+ * X (Twitter) status ids. ANN embeds a tweet either as an iframe
+ * (platform.twitter.com/embed/Tweet.html?id=...) or as the standard
+ * <blockquote class="twitter-tweet"> whose link carries /status/<id>.
+ */
+export function parseTweetId(raw: string | null | undefined): string | null {
+  const text = (raw ?? "").trim()
+  if (!text) return null
+  if (/^\d{6,25}$/.test(text)) return text
+
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    return null
+  }
+
+  const host = url.hostname.toLowerCase().replace(/^www\./, "")
+  if (host === "platform.twitter.com" || host === "syndication.twitter.com") {
+    const id = (url.searchParams.get("id") ?? "").trim()
+    return /^\d{6,25}$/.test(id) ? id : null
+  }
+  if (host !== "twitter.com" && host !== "mobile.twitter.com" && host !== "x.com") return null
+
+  const parts = url.pathname.split("/").filter(Boolean)
+  const at = parts.indexOf("status")
+  const id = at >= 0 ? (parts[at + 1] ?? "") : ""
+  return /^\d{6,25}$/.test(id) ? id : null
+}
+
+/** Instagram posts, reels and TV posts are identified by their shortcode. */
+export function parseInstagramId(raw: string | null | undefined): string | null {
+  const text = (raw ?? "").trim()
+  if (!text) return null
+
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    return null
+  }
+
+  const host = url.hostname.toLowerCase().replace(/^www\./, "")
+  if (host !== "instagram.com") return null
+
+  const parts = url.pathname.split("/").filter(Boolean)
+  const marker = parts[0]?.toLowerCase()
+  if (marker !== "p" && marker !== "reel" && marker !== "reels" && marker !== "tv") return null
+  const code = parts[1] ?? ""
+  return /^[A-Za-z0-9_-]{5,64}$/.test(code) ? code : null
+}
+
+/**
  * Shape-checks anything read back from JSON (a stored rewrite, a posts row).
  * Unknown or malformed entries are dropped instead of reaching a renderer.
  */
@@ -274,12 +340,16 @@ export function normalizeInlineMedia(value: unknown): InlineMedia[] {
     if (!kind) continue
 
     if (kind === "video") {
-      const provider = record.provider === "vimeo" ? "vimeo" : "youtube"
+      const provider: MediaProvider = isMediaProvider(record.provider) ? record.provider : "youtube"
       const rawId = String(record.id ?? "")
       const id =
         provider === "vimeo"
           ? (VIMEO_ID.test(rawId) ? rawId : parseVimeoId(rawId)?.id ?? null)
-          : parseYouTubeId(rawId) ?? (/^[A-Za-z0-9_-]{6,64}$/.test(rawId) ? rawId : null)
+          : provider === "x"
+            ? parseTweetId(rawId)
+            : provider === "instagram"
+              ? parseInstagramId(rawId) ?? (/^[A-Za-z0-9_-]{5,64}$/.test(rawId) ? rawId : null)
+              : parseYouTubeId(rawId) ?? (/^[A-Za-z0-9_-]{6,64}$/.test(rawId) ? rawId : null)
       if (!id) continue
       const hash = provider === "vimeo" && /^[A-Za-z0-9]{6,32}$/.test(String(record.hash ?? "")) ? String(record.hash) : undefined
       out.push({

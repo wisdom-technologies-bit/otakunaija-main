@@ -1,6 +1,14 @@
 import { XMLParser } from "fast-xml-parser"
 import * as cheerio from "cheerio"
-import { capMedia, groupGalleries, parseVimeoId, parseYouTubeId, type InlineMedia } from "@/lib/inline-media"
+import {
+  capMedia,
+  groupGalleries,
+  parseInstagramId,
+  parseTweetId,
+  parseVimeoId,
+  parseYouTubeId,
+  type InlineMedia,
+} from "@/lib/inline-media"
 
 /**
  * Anime News Network reader.
@@ -415,10 +423,25 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
       }
     }
 
+    // A tweet is embedded either as an iframe or as the standard blockquote
+    // whose link carries the status id. Its words are the tweet author's, not
+    // our copy, so the blockquote is replaced by the embed rather than read.
+    if (node.is("blockquote")) {
+      const tweetId = parseTweetId(node.find('a[href*="/status/"]').first().attr("href") ?? null)
+      if (tweetId) return { kind: "video", src: "", provider: "x", id: tweetId, caption: null }
+      return null
+    }
+
+    const tweetId = parseTweetId(frameSrc)
+    if (tweetId) return { kind: "video", src: "", provider: "x", id: tweetId, caption: null }
+
+    const instagramId = parseInstagramId(frameSrc)
+    if (instagramId) return { kind: "video", src: "", provider: "instagram", id: instagramId, caption: null }
+
     return null
   }
 
-  body.find("figure, iframe").each((_index, element) => {
+  body.find("figure, iframe, blockquote.twitter-tweet").each((_index, element) => {
     const node = $(element)
     const item = mediaFrom(node)
     if (!item) {

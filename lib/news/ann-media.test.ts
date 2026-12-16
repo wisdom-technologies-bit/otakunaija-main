@@ -235,3 +235,47 @@ describe("galleries", () => {
     expect(pictures).toHaveLength(14)
   })
 })
+
+function articleWith(blocks: string) {
+  return `<!doctype html>
+<html><head>
+  <meta property="og:title" content="Necromancer Isekai Anime Reveals Cast and Staff">
+  <meta property="og:image" content="https://cdn.animenewsnetwork.com/thumbnails/crop600x315/necromancer.jpg">
+</head>
+<body>
+  <div class="KonaBody">
+    <div class="meat">
+      ${blocks}
+    </div>
+  </div>
+</body></html>`
+}
+
+describe("social embeds in the body", () => {
+  it("keeps a tweet and never treats its words as our copy", () => {
+    const html = articleWith(`
+      <p>The studio shared the news on its own account shortly after the announcement went out on Friday afternoon.</p>
+      <blockquote class="twitter-tweet"><p lang="en">We are delighted to confirm the new season is in production and coming soon to everyone.</p>&mdash; Studio Account (@studio) <a href="https://twitter.com/studio/status/1234567890123?ref_src=twsrc%5Etfw">December 14, 2026</a></blockquote>
+      <p>The series adapts Nazuna Miki and Kaito Shibano's light novels, with Masahiko Komino directing at I-a-unch BOX next year.</p>
+    `)
+    const result = extractArticle(html, "https://www.animenewsnetwork.com/news/x/.1")
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    expect(result.data.media ?? []).toHaveLength(1)
+    expect((result.data.media ?? [])[0]).toMatchObject({ kind: "video", provider: "x", id: "1234567890123" })
+    expect(result.data.paragraphs.join(" ")).not.toContain("delighted to confirm")
+  })
+
+  it("keeps an Instagram post from its iframe", () => {
+    const html = articleWith(`
+      <p>The official account posted a first look at the character designs on Wednesday morning in Japan.</p>
+      <iframe src="https://www.instagram.com/p/Cx1y2Z3aBcD/embed" title="Post"></iframe>
+      <p>The series adapts Nazuna Miki and Kaito Shibano's light novels, with Masahiko Komino directing at I-a-unch BOX next year.</p>
+    `)
+    const result = extractArticle(html, "https://www.animenewsnetwork.com/news/x/.1")
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect((result.data.media ?? [])[0]).toMatchObject({ kind: "video", provider: "instagram", id: "Cx1y2Z3aBcD" })
+  })
+})
