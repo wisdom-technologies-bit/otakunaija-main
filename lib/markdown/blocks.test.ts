@@ -2,13 +2,13 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 import { LegacyPostMarkdown } from "@/components/blog/post-markdown"
-import { isCalloutKind, remarkCallouts } from "./callouts"
+import { isCalloutKind, remarkArticleBlocks } from "./blocks"
 
 const render = (markdown: string) => renderToStaticMarkup(createElement(LegacyPostMarkdown, { markdown }))
 
-describe("remarkCallouts", () => {
+describe("remarkArticleBlocks", () => {
   it("is a function a markdown pipeline can use", () => {
-    expect(typeof remarkCallouts()).toBe("function")
+    expect(typeof remarkArticleBlocks()).toBe("function")
   })
 })
 
@@ -71,6 +71,34 @@ describe("a callout in a news body", () => {
   it("does not turn a lone colon run into a box", () => {
     const html = render("Time 12:::30 is not a marker.")
     expect(html).not.toContain("data-callout")
+  })
+})
+
+describe("a pull quote", () => {
+  it("becomes a quotation with its attribution", () => {
+    const html = render("Lead.\n\n:::quote Hayao Miyazaki, director\nAnimation is not a genre for kids.\n:::\n\nAfter.")
+    expect(html).toContain('data-pullquote="true"')
+    expect(html).toContain("Animation is not a genre for kids.")
+    expect(html).toContain("Hayao Miyazaki, director")
+    expect(html).not.toContain(":::")
+  })
+
+  it("draws without an attribution when none is given", () => {
+    const html = render(":::quote\nJust the words.\n:::")
+    expect(html).toContain('data-pullquote="true"')
+    expect(html).not.toContain("figcaption")
+  })
+
+  it("keeps emphasis and several paragraphs", () => {
+    const html = render(":::quote Studio\nFirst *line*.\n\nSecond line.\n:::")
+    expect(html).toContain("<em>line</em>")
+    expect(html.match(/<p>/g)?.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it("leaves a normal blockquote alone", () => {
+    const html = render("> An ordinary quotation in the copy.")
+    expect(html).toContain("<blockquote>")
+    expect(html).not.toContain("data-pullquote")
   })
 })
 

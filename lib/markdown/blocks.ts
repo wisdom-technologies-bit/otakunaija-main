@@ -1,5 +1,5 @@
 /**
- * Callouts in article markdown.
+ * Boxes in article markdown.
  *
  * News posts render through `LegacyPostMarkdown`, which understands plain
  * markdown only, so a box has to be written as a marker rather than as a studio
@@ -9,13 +9,24 @@
  *     The premiere moves to April 2.
  *     :::
  *
- * The marker becomes a single `aside` element here, so nothing is stored as
- * HTML and the legacy renderer needs no allow-list. Blank lines around the
- * block are optional: the marker is cut out of whatever paragraph it starts in.
- * An unknown kind, such as `:::sidebar`, is left alone and shows as text.
+ * A pull quote uses the same marker with `quote` as its kind, and the slot after
+ * the kind holds the attribution:
+ *
+ *     :::quote Hayao Miyazaki, director
+ *     Animation is not a genre for kids.
+ *     :::
+ *
+ * The marker becomes a single element here (an `aside` for a callout, a
+ * `blockquote` for a quote), so nothing is stored as HTML and the legacy
+ * renderer needs no allow-list. Blank lines around the block are optional: the
+ * marker is cut out of whatever paragraph it starts in. An unknown kind, such
+ * as `:::sidebar`, is left alone and shows as text.
  */
 
 export const CALLOUT_KINDS = ["note", "update", "warning", "correction"] as const
+
+/** A pull quote is a marker too, but it draws as a quotation, not a box. */
+export const QUOTE_KIND = "quote"
 
 export type CalloutKind = (typeof CALLOUT_KINDS)[number]
 
@@ -28,6 +39,12 @@ export const CALLOUT_LABELS: Record<CalloutKind, string> = {
 
 export function isCalloutKind(value: unknown): value is CalloutKind {
   return typeof value === "string" && (CALLOUT_KINDS as readonly string[]).includes(value)
+}
+
+export type BlockKind = CalloutKind | typeof QUOTE_KIND
+
+export function isBlockKind(value: unknown): value is BlockKind {
+  return value === QUOTE_KIND || isCalloutKind(value)
 }
 
 const OPEN = /^:::[ \t]*([A-Za-z]+)(?:[ \t]+([^\n]+))?\n?/
@@ -66,14 +83,14 @@ function cutText(node: MdNode, from: number, to: number): void {
   }
 }
 
-type OpenMarker = { kind: CalloutKind; title: string; length: number }
+type OpenMarker = { kind: BlockKind; title: string; length: number }
 
 function readOpen(node: MdNode): OpenMarker | null {
   if (node.type !== "paragraph") return null
   const match = plainText(node).match(OPEN)
   if (!match) return null
   const kind = match[1].toLowerCase()
-  if (!isCalloutKind(kind)) return null
+  if (!isBlockKind(kind)) return null
   return { kind, title: (match[2] ?? "").trim(), length: match[0].length }
 }
 
@@ -89,7 +106,22 @@ function closeIndex(node: MdNode): number {
   return match.index + (match[0].startsWith("\n") ? 1 : 0)
 }
 
-function calloutNode(kind: CalloutKind, title: string, children: MdNode[]): MdNode {
+function blockNode(kind: BlockKind, title: string, children: MdNode[]): MdNode {
+  if (kind === QUOTE_KIND) {
+    return {
+      type: "pullQuote",
+      data: {
+        hName: "blockquote",
+        hProperties: {
+          "data-pullquote": "true",
+          ...(title ? { "data-pullquote-by": title } : {}),
+          className: "article-pull-quote",
+        },
+      },
+      children,
+    }
+  }
+
   return {
     type: "callout",
     data: {
@@ -104,8 +136,8 @@ function calloutNode(kind: CalloutKind, title: string, children: MdNode[]): MdNo
   }
 }
 
-/** Rewrites `:::kind` blocks into a callout node. Runs on the mdast tree. */
-export function remarkCallouts() {
+/** Rewrites `:::kind` blocks into a box or a quotation. Runs on the mdast tree. */
+export function remarkArticleBlocks() {
   function walk(node: MdNode) {
     if (node.children) node.children = rewrite(node.children)
   }
@@ -152,7 +184,7 @@ export function remarkCallouts() {
         }
       }
 
-      out.push(calloutNode(open.kind, open.title, inner))
+      out.push(blockNode(open.kind, open.title, inner))
     }
 
     return out

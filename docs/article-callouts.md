@@ -1,4 +1,4 @@
-# Callouts in news bodies
+# Boxes and pull quotes in news bodies
 
 News posts render through `LegacyPostMarkdown`, which understands plain markdown
 only. The contributor studio has callout nodes, but a node cannot reach a news
@@ -30,7 +30,7 @@ left alone and shows up as literal text, so a typo is visible rather than silent
 
 ## How it renders
 
-`remarkCallouts` (`lib/markdown/callouts.ts`) rewrites the marker into one
+`remarkArticleBlocks` (`lib/markdown/blocks.ts`) rewrites the marker into one
 `aside` node before `rehype-raw` runs, and `LegacyPostMarkdown` maps that `aside`
 to `ArticleCallout` (`components/blog/article-callout.tsx`), a server component
 with no client JavaScript. Nothing is stored as HTML, so the legacy path needs no
@@ -46,3 +46,24 @@ ANN has no such boxes, so a model-written one would be emphasis the source never
 gave, and the prompt still forbids anything outside paragraphs, headings, lists,
 one rule and small tables. If ANN starts publishing update or correction notices,
 `:::update` and `:::correction` can be added to the prompt on their own.
+
+## Pull quotes
+
+The same marker with `quote` as its kind, and the slot after the kind holds the
+attribution:
+
+```
+:::quote Hayao Miyazaki, director
+Animation is not a genre for kids.
+:::
+```
+
+`remarkArticleBlocks` emits a `blockquote` carrying `data-pullquote`, and
+`LegacyPostMarkdown` maps it to `ArticlePullQuote`
+(`components/blog/article-pull-quote.tsx`): the quotation set in larger italic
+type against an accent rule, the attribution beneath it in small caps. Without an
+attribution the line is simply left out. A normal `>` blockquote in the copy is
+untouched, because the mapping only takes over when `data-pullquote` is present.
+
+Pull quotes are the source's own words, so like callouts they are written by
+editors, not by the rewrite prompt.

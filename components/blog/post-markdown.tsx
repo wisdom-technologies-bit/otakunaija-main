@@ -2,8 +2,9 @@ import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import rehypeRaw from "rehype-raw"
 import { ArticleCallout } from "@/components/blog/article-callout"
+import { ArticlePullQuote } from "@/components/blog/article-pull-quote"
 import { SocialPreview } from "@/components/social-preview"
-import { isCalloutKind, remarkCallouts } from "@/lib/markdown/callouts"
+import { isCalloutKind, remarkArticleBlocks } from "@/lib/markdown/blocks"
 
 /**
  * The ORIGINAL renderer, unchanged, for posts that did not come from the
@@ -19,7 +20,7 @@ import { isCalloutKind, remarkCallouts } from "@/lib/markdown/callouts"
 export function LegacyPostMarkdown({ markdown }: { markdown: string }) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkCallouts]}
+      remarkPlugins={[remarkGfm, remarkArticleBlocks]}
       rehypePlugins={[rehypeRaw]}
       components={{
         a({ href, children, ...props }) {
@@ -35,6 +36,13 @@ export function LegacyPostMarkdown({ markdown }: { markdown: string }) {
               {children}
             </a>
           )
+        },
+        blockquote({ children, className, ...rest }) {
+          const props = rest as Record<string, unknown>
+          if (props["data-pullquote"]) {
+            return <ArticlePullQuote attribution={String(props["data-pullquote-by"] ?? "")}>{children}</ArticlePullQuote>
+          }
+          return <blockquote className={className}>{children}</blockquote>
         },
         aside({ children, className, ...rest }) {
           const kind = (rest as Record<string, unknown>)["data-callout"]

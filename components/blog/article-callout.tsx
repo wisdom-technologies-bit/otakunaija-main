@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { CALLOUT_LABELS, type CalloutKind } from "@/lib/markdown/callouts"
+import { CALLOUT_LABELS, type CalloutKind } from "@/lib/markdown/blocks"
 
 /**
  * The box a `:::kind` marker becomes. Server component: no JavaScript reaches
