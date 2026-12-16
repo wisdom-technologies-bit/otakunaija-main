@@ -1,5 +1,6 @@
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
+import rehypeHighlight from "rehype-highlight"
 import rehypeRaw from "rehype-raw"
 import { ArticleCallout } from "@/components/blog/article-callout"
 import { ArticlePullQuote } from "@/components/blog/article-pull-quote"
@@ -21,7 +22,21 @@ export function LegacyPostMarkdown({ markdown }: { markdown: string }) {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkArticleBlocks]}
-      rehypePlugins={[rehypeRaw]}
+      /*
+        Highlighting runs after rehype-raw, and only for a fence that names its
+        language: guessing at a plain block would colour ordinary text.
+      */
+      rehypePlugins={[
+        rehypeRaw,
+        [
+          rehypeHighlight,
+          {
+            detect: false,
+            ignoreMissing: true,
+            subset: ["bash", "css", "diff", "html", "javascript", "json", "jsx", "markdown", "python", "sql", "typescript", "tsx", "yaml"],
+          },
+        ],
+      ]}
       components={{
         a({ href, children, ...props }) {
           const text = String(children)

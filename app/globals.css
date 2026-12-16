@@ -202,6 +202,67 @@
     @apply rounded bg-card px-1.5 py-0.5 text-foreground;
   }
 
+  /*
+   * Syntax highlighting for a fenced block that names its language
+   * (rehype-highlight). Inline code keeps the plain style above; a fence gets
+   * its own panel so the colours have something to sit on.
+   */
+  .prose-anime pre {
+    @apply overflow-x-auto rounded-xl border border-border bg-card p-4 text-[13px] leading-relaxed;
+  }
+  .prose-anime pre code {
+    @apply bg-transparent p-0 text-foreground;
+  }
+  .prose-anime pre code.hljs {
+    @apply block;
+  }
+  .prose-anime .hljs-comment,
+  .prose-anime .hljs-quote {
+    color: #7d8799;
+    font-style: italic;
+  }
+  .prose-anime .hljs-keyword,
+  .prose-anime .hljs-selector-tag,
+  .prose-anime .hljs-literal,
+  .prose-anime .hljs-doctag {
+    color: #c792ea;
+  }
+  .prose-anime .hljs-string,
+  .prose-anime .hljs-regexp,
+  .prose-anime .hljs-addition {
+    color: #a5e075;
+  }
+  .prose-anime .hljs-number,
+  .prose-anime .hljs-symbol,
+  .prose-anime .hljs-bullet,
+  .prose-anime .hljs-meta {
+    color: #f78c6c;
+  }
+  .prose-anime .hljs-title,
+  .prose-anime .hljs-section,
+  .prose-anime .hljs-name,
+  .prose-anime .hljs-selector-id,
+  .prose-anime .hljs-selector-class {
+    color: #82aaff;
+  }
+  .prose-anime .hljs-attr,
+  .prose-anime .hljs-attribute,
+  .prose-anime .hljs-variable,
+  .prose-anime .hljs-template-variable,
+  .prose-anime .hljs-type,
+  .prose-anime .hljs-built_in {
+    color: #ffcb6b;
+  }
+  .prose-anime .hljs-deletion {
+    color: #ff5370;
+  }
+  .prose-anime .hljs-emphasis {
+    font-style: italic;
+  }
+  .prose-anime .hljs-strong {
+    font-weight: 700;
+  }
+
   .prose-anime table {
     @apply text-foreground;
   }

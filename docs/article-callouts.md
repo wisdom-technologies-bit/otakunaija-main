@@ -67,3 +67,12 @@ untouched, because the mapping only takes over when `data-pullquote` is present.
 
 Pull quotes are the source's own words, so like callouts they are written by
 editors, not by the rewrite prompt.
+
+## Code blocks
+
+A fenced block that names its language is highlighted by `rehype-highlight`
+(installed for the legacy renderer only; the contributor path is untouched).
+`detect` is off and the language list is limited, so a fence without a language
+stays plain text instead of being guessed at, and an unknown language does not
+throw. The colours are defined in `app/globals.css` under `.prose-anime`, with
+the fence itself getting a panel so the tokens have something to sit on.
