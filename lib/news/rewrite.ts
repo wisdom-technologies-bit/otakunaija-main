@@ -250,7 +250,7 @@ Rules:
 - Never invent quotes. If you refer to what someone said, paraphrase it plainly in your own words and attribute it.
 - Do not copy the source's sentences, phrasing or paragraph order. Use your own structure and transitions.
 - Write your own headline: maximum 90 characters, specific and factual, no clickbait, no questions, no ALL CAPS, no emoji.
-- Body length: 220-380 words. The floor is firm: a draft under 220 words is incomplete, so add the background the source gives (earlier seasons, the manga's run, previous delays, related releases) instead of padding with opinion or repetition.
+- Body length: 220-1000 words. There is no ceiling worth stopping at: if the source gives more to say, say it. The floor is firm, so a draft under 220 words is incomplete and must add the background the source gives (earlier seasons, the manga's run, previous delays, related releases) instead of padding with opinion or repetition.
 - A report is usually an announcement plus the history behind it. Lead with the news, then use the source's context so a reader who has never heard of the series understands why it matters. Leave out nothing the source treats as part of the story.
 - Neutral, accurate, professional news tone. Short paragraphs of one to three sentences.
 - Structure the body so it can be scanned:
@@ -281,7 +281,7 @@ Respond with a single JSON object and nothing else, with exactly these keys:
 function buildMessages(input: RewriteInput, rejection?: string) {
   const topics = input.topics.length ? input.topics.join(", ") : "unspecified"
   const strict = rejection
-    ? `\n\nIMPORTANT: your previous answer was rejected (${rejection}). Write a completely new article from scratch. Do not reuse any run of ${VERBATIM_RUN_LENGTH} or more consecutive words from the source, do not reuse the source headline, do not keep the source order of any list of names, roles or episodes (condense it instead), and keep the body between 220 and 380 words.`
+    ? `\n\nIMPORTANT: your previous answer was rejected (${rejection}). Write a completely new article from scratch. Do not reuse any run of ${VERBATIM_RUN_LENGTH} or more consecutive words from the source, do not reuse the source headline, do not keep the source order of any list of names, roles or episodes (condense it instead), and keep the body at 220 words or more (up to 1000).`
     : ""
 
   return [
