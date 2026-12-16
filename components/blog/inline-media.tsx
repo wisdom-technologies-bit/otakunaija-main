@@ -1,3 +1,4 @@
+import { ArticleAudio } from "@/components/blog/article-audio"
 import { ArticleGallery } from "@/components/blog/article-gallery"
 import { EmbedFacade } from "@/components/studio/render/embed-facade"
 import type { GalleryImage, InlineMedia } from "@/lib/inline-media"
@@ -36,6 +37,10 @@ export function InlineMediaBlock({ items }: { items: InlineMedia[] }) {
           const images = item.items ?? []
           if (images.length < 2) return null
           return <ArticleGallery key={`gallery-${index}`} id={galleryId(images)} images={images} />
+        }
+
+        if (item.kind === "audio") {
+          return <ArticleAudio key={`audio-${index}`} item={item} />
         }
 
         if (item.kind === "video") {

@@ -77,3 +77,18 @@ describe("prepareMedia galleries", () => {
     expect(prepared).toEqual([])
   })
 })
+
+describe("prepareMedia audio", () => {
+  it("leaves audio and podcasts alone", async () => {
+    const copyImage = vi.fn(async () => ({ url: "https://res.cloudinary.com/demo/x.jpg" }))
+    const prepared = await prepareMedia(
+      [
+        { kind: "audio" as const, src: "https://cdn.example.com/ep.mp3", provider: "audio" as const },
+        { kind: "audio" as const, src: "https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk", provider: "spotify" as const },
+      ],
+      copyImage,
+    )
+    expect(prepared.map((item) => item.kind)).toEqual(["audio", "audio"])
+    expect(copyImage).not.toHaveBeenCalled()
+  })
+})

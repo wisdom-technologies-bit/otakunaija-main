@@ -50,6 +50,19 @@ phone. Full-width figures carry `clear-both`, and the body ends with an empty
 This is why the legacy body renders paragraphs as siblings rather than one
 `<div>` per paragraph: a float only wraps text that shares its flow.
 
+## Audio and podcasts
+
+An `<audio>` element or a podcast host iframe in the source becomes an `audio`
+item (`parseAudioSource`). Four providers are recognised: a plain file
+(`mp3`, `m4a`, `aac`, `ogg`, `opus`, `wav`, `flac`), Spotify, Apple Podcasts and
+SoundCloud.
+
+A file gets the browser's own player with `preload="none"`, so nothing downloads
+until a reader presses play. A podcast host is framed through the same
+click-to-load facade as a video, addressed by its page URL rather than an id,
+because that is what those hosts embed. Audio is never copied to Cloudinary: it
+is already playable where it lives.
+
 ## Galleries
 
 `groupGalleries` (`lib/inline-media.ts`) turns consecutive pictures into one

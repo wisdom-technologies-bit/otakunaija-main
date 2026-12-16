@@ -6,6 +6,7 @@ import {
   groupGalleries,
   groupMediaByChunk,
   normalizeInlineMedia,
+  parseAudioSource,
   parseInstagramId,
   parseTweetId,
   parseVimeoId,
@@ -126,6 +127,51 @@ describe("capMedia providers", () => {
   it("still keeps only the first of two videos from the same provider", () => {
     const capped = capMedia([video("dQw4w9WgXcQ"), video("aaaaaaaaaaa")])
     expect(capped).toHaveLength(1)
+  })
+})
+
+describe("audio sources", () => {
+  it("recognises a playable file", () => {
+    expect(parseAudioSource("https://res.cloudinary.com/demo/interview.mp3")).toEqual({
+      provider: "audio",
+      src: "https://res.cloudinary.com/demo/interview.mp3",
+    })
+    expect(parseAudioSource("https://cdn.example.com/ep.ogg")?.provider).toBe("audio")
+  })
+
+  it("normalises a Spotify page or embed link", () => {
+    expect(parseAudioSource("https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk")).toEqual({
+      provider: "spotify",
+      src: "https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk",
+    })
+    expect(parseAudioSource("https://open.spotify.com/embed/episode/4rOoJ6Egrf8K2IrywzwOMk")?.src).toBe(
+      "https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk",
+    )
+  })
+
+  it("keeps an Apple episode and a SoundCloud track", () => {
+    expect(parseAudioSource("https://podcasts.apple.com/us/podcast/x/id1234567890?i=1000123456789")).toMatchObject({
+      provider: "apple",
+    })
+    expect(parseAudioSource("https://soundcloud.com/studio/interview")?.provider).toBe("soundcloud")
+    expect(parseAudioSource("https://w.soundcloud.com/player/?url=https%3A%2F%2Fsoundcloud.com%2Fstudio%2Fep")?.src).toBe(
+      "https://soundcloud.com/studio/ep",
+    )
+  })
+
+  it("refuses a page that is not audio", () => {
+    expect(parseAudioSource("https://example.com/news/story")).toBeNull()
+    expect(parseAudioSource("https://open.spotify.com/artist/abc")).toBeNull()
+    expect(parseAudioSource("")).toBeNull()
+  })
+
+  it("keeps an audio item through normalisation and drops a mismatched one", () => {
+    const kept = normalizeInlineMedia([
+      { kind: "audio", provider: "audio", src: "https://cdn.example.com/a.mp3" },
+      { kind: "audio", provider: "spotify", src: "https://cdn.example.com/b.mp3" },
+    ])
+    expect(kept).toHaveLength(1)
+    expect(kept[0]).toMatchObject({ kind: "audio", provider: "audio" })
   })
 })
 

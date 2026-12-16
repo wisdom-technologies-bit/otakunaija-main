@@ -47,8 +47,20 @@ export function isMediaProvider(value: unknown): value is MediaProvider {
   return typeof value === "string" && (MEDIA_PROVIDERS as string[]).includes(value)
 }
 
+/**
+ * Audio is its own family: a file we can play ourselves, or a podcast host we
+ * have to frame. `audio` is the only one that needs no third party at all.
+ */
+export type AudioProvider = "audio" | "spotify" | "apple" | "soundcloud"
+
+export const AUDIO_PROVIDERS: AudioProvider[] = ["audio", "spotify", "apple", "soundcloud"]
+
+export function isAudioProvider(value: unknown): value is AudioProvider {
+  return typeof value === "string" && (AUDIO_PROVIDERS as string[]).includes(value)
+}
+
 export type InlineMedia = {
-  kind: "image" | "video" | "gallery"
+  kind: "image" | "video" | "gallery" | "audio"
   /**
    * Cloudinary URL for an image, empty for a video (identified by id), and the
    * first picture for a gallery, so it can be keyed and deduped.
@@ -56,8 +68,8 @@ export type InlineMedia = {
   src: string
   /** Pictures in a gallery. Absent for every other kind. */
   items?: GalleryImage[]
-  /** The providers EmbedFacade can render. Anything else is dropped. */
-  provider?: MediaProvider
+  /** The provider EmbedFacade can render. Anything else is dropped. */
+  provider?: MediaProvider | AudioProvider
   id?: string
   /** Vimeo's unlisted-video hash, when the source link carries one. */
   hash?: string
@@ -154,6 +166,8 @@ export function capMedia(items: InlineMedia[]): InlineMedia[] {
       }
     } else if (item.kind === "gallery") {
       if ((item.items?.length ?? 0) < GALLERY_MIN_IMAGES) continue
+    } else if (item.kind === "audio") {
+      if (!item.src || !isAudioProvider(item.provider)) continue
     } else if (!item.src) {
       continue
     }
@@ -169,6 +183,7 @@ export function capMedia(items: InlineMedia[]): InlineMedia[] {
 
 function mediaKey(item: InlineMedia): string {
   if (item.kind === "video") return `v:${item.provider ?? "youtube"}:${item.id ?? ""}`
+  if (item.kind === "audio") return `a:${item.provider ?? "audio"}:${item.src}`
   if (item.kind === "gallery") return `g:${(item.items ?? []).map((picture) => picture.src).join("|")}`
   return `i:${item.src}`
 }
@@ -324,6 +339,53 @@ export function parseInstagramId(raw: string | null | undefined): string | null 
   return /^[A-Za-z0-9_-]{5,64}$/.test(code) ? code : null
 }
 
+const AUDIO_FILE = /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac)$/i
+
+/**
+ * A playable file, or a podcast host we can frame. The page URL is kept as it
+ * came: the facade turns it into the host's embed URL, so nothing here has to
+ * know what an Apple episode path looks like.
+ */
+export function parseAudioSource(raw: string | null | undefined): { provider: AudioProvider; src: string } | null {
+  const text = (raw ?? "").trim()
+  if (!text) return null
+
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    return null
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null
+
+  const host = url.hostname.toLowerCase().replace(/^www\./, "")
+
+  if (AUDIO_FILE.test(url.pathname)) return { provider: "audio", src: url.toString() }
+
+  if (host === "open.spotify.com" || host === "play.spotify.com") {
+    const parts = url.pathname.split("/").filter(Boolean)
+    const at = parts[0] === "embed" ? 1 : 0
+    const type = (parts[at] ?? "").toLowerCase()
+    const id = parts[at + 1] ?? ""
+    if (!["episode", "show", "track", "album"].includes(type) || !/^[A-Za-z0-9]{10,40}$/.test(id)) return null
+    return { provider: "spotify", src: `https://open.spotify.com/${type}/${id}` }
+  }
+
+  if (host === "podcasts.apple.com" || host === "embed.podcasts.apple.com") {
+    return { provider: "apple", src: url.toString() }
+  }
+
+  if (host === "soundcloud.com" || host === "m.soundcloud.com") {
+    return { provider: "soundcloud", src: url.toString() }
+  }
+  if (host === "w.soundcloud.com") {
+    const track = url.searchParams.get("url")
+    return track ? { provider: "soundcloud", src: track } : null
+  }
+
+  return null
+}
+
 /**
  * Shape-checks anything read back from JSON (a stored rewrite, a posts row).
  * Unknown or malformed entries are dropped instead of reaching a renderer.
@@ -336,8 +398,34 @@ export function normalizeInlineMedia(value: unknown): InlineMedia[] {
     if (!entry || typeof entry !== "object") continue
     const record = entry as Record<string, unknown>
     const kind =
-      record.kind === "video" ? "video" : record.kind === "gallery" ? "gallery" : record.kind === "image" ? "image" : null
+      record.kind === "video"
+        ? "video"
+        : record.kind === "gallery"
+          ? "gallery"
+          : record.kind === "audio"
+            ? "audio"
+            : record.kind === "image"
+              ? "image"
+              : null
     if (!kind) continue
+
+    if (kind === "audio") {
+      const parsed = parseAudioSource(typeof record.src === "string" ? record.src : "")
+      if (!parsed) continue
+      const provider: AudioProvider = isAudioProvider(record.provider) ? record.provider : parsed.provider
+      // The stored src wins only when it belongs to the provider it claims.
+      const src = provider === parsed.provider ? parsed.src : ""
+      if (!src) continue
+      out.push({
+        kind: "audio",
+        src,
+        provider,
+        caption: clip(record.caption, MAX_CAPTION_CHARS) || null,
+        afterFraction: fraction(record.afterFraction) ?? undefined,
+        afterChunk: chunkIndex(record.afterChunk) ?? undefined,
+      })
+      continue
+    }
 
     if (kind === "video") {
       const provider: MediaProvider = isMediaProvider(record.provider) ? record.provider : "youtube"

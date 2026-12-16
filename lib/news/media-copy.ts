@@ -33,7 +33,9 @@ export async function prepareMedia(
 
   const copied = await Promise.all(
     capped.map(async (item): Promise<InlineMedia | null> => {
-      if (item.kind === "video") return item
+      // A player is an id and audio is a URL that is already playable: neither
+      // is copied to our CDN.
+      if (item.kind === "video" || item.kind === "audio") return item
 
       if (item.kind === "gallery") {
         const pictures = await Promise.all(

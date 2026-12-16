@@ -279,3 +279,22 @@ describe("social embeds in the body", () => {
     expect((result.data.media ?? [])[0]).toMatchObject({ kind: "video", provider: "instagram", id: "Cx1y2Z3aBcD" })
   })
 })
+
+describe("audio in the body", () => {
+  it("keeps an audio file and a podcast episode", () => {
+    const html = articleWith(`
+      <p>The studio also published the full interview as a podcast episode on Monday morning.</p>
+      <audio controls src="https://cdn.animenewsnetwork.com/audio/interview.mp3"></audio>
+      <iframe src="https://open.spotify.com/embed/episode/4rOoJ6Egrf8K2IrywzwOMk" title="Episode"></iframe>
+      <p>The series adapts Nazuna Miki and Kaito Shibano's light novels, with Masahiko Komino directing at I-a-unch BOX next year.</p>
+    `)
+    const result = extractArticle(html, "https://www.animenewsnetwork.com/news/x/.1")
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const media = result.data.media ?? []
+    expect(media).toHaveLength(2)
+    expect(media[0]).toMatchObject({ kind: "audio", provider: "audio", src: "https://cdn.animenewsnetwork.com/audio/interview.mp3" })
+    expect(media[1]).toMatchObject({ kind: "audio", provider: "spotify", src: "https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk" })
+  })
+})

@@ -3,6 +3,7 @@ import * as cheerio from "cheerio"
 import {
   capMedia,
   groupGalleries,
+  parseAudioSource,
   parseInstagramId,
   parseTweetId,
   parseVimeoId,
@@ -438,10 +439,20 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
     const instagramId = parseInstagramId(frameSrc)
     if (instagramId) return { kind: "video", src: "", provider: "instagram", id: instagramId, caption: null }
 
+    // A podcast host or an audio file. The player is a <audio> element or an
+    // iframe, so the source is read from either.
+    const audioNode = node.is("audio") ? node : node.find("audio").first()
+    const audioSrc =
+      audioNode.attr("src") ??
+      audioNode.find("source").first().attr("src") ??
+      (frameSrc && parseAudioSource(frameSrc) ? frameSrc : null)
+    const audio = parseAudioSource(audioSrc)
+    if (audio) return { kind: "audio", src: audio.src, provider: audio.provider, caption: null }
+
     return null
   }
 
-  body.find("figure, iframe, blockquote.twitter-tweet").each((_index, element) => {
+  body.find("figure, iframe, audio, blockquote.twitter-tweet").each((_index, element) => {
     const node = $(element)
     const item = mediaFrom(node)
     if (!item) {

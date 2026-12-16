@@ -10,7 +10,7 @@ import { useState } from "react"
  * A social post is not a video: it is a link with the provider's own card, so it
  * gets a portrait frame instead of a 16:9 player box.
  */
-type Provider = "youtube" | "vimeo" | "x" | "instagram"
+type Provider = "youtube" | "vimeo" | "x" | "instagram" | "spotify" | "apple" | "soundcloud"
 
 const PROVIDERS: Record<Provider, { label: string; host: string; frame: string; src: (id: string, hash?: string) => string }> = {
   youtube: {
@@ -37,19 +37,52 @@ const PROVIDERS: Record<Provider, { label: string; host: string; frame: string; 
     frame: "aspect-[4/5] w-full max-w-sm",
     src: (id) => `https://www.instagram.com/p/${id}/embed`,
   },
+  spotify: {
+    label: "Spotify episode",
+    host: "open.spotify.com",
+    frame: "h-[232px] w-full",
+    // The page URL becomes the embed URL: /episode/<id> -> /embed/episode/<id>.
+    src: (url) => `https://open.spotify.com/embed/${url.replace("https://open.spotify.com/", "")}`,
+  },
+  apple: {
+    label: "Apple Podcasts episode",
+    host: "embed.podcasts.apple.com",
+    frame: "h-[175px] w-full",
+    src: (url) => (url.includes("embed.podcasts.apple.com") ? url : url.replace("podcasts.apple.com", "embed.podcasts.apple.com")),
+  },
+  soundcloud: {
+    label: "SoundCloud track",
+    host: "w.soundcloud.com",
+    frame: "h-[166px] w-full",
+    src: (url) => `https://w.soundcloud.com/player/?url=${encodeURIComponent(url)}&auto_play=false`,
+  },
 }
 
 function providerFor(value: string): Provider | null {
-  return value === "youtube" || value === "vimeo" || value === "x" || value === "instagram" ? value : null
+  return value in PROVIDERS ? (value as Provider) : null
 }
 
-export function EmbedFacade({ provider, id, hash }: { provider: string; id: string; hash?: string }) {
+export function EmbedFacade({
+  provider,
+  id,
+  hash,
+  src: sourceUrl,
+}: {
+  provider: string
+  id: string
+  hash?: string
+  /** Page URL, for the providers that are addressed by a URL rather than an id. */
+  src?: string
+}) {
   const [playing, setPlaying] = useState(false)
   const known = providerFor(provider)
+  const urlAddressed = known === "spotify" || known === "apple" || known === "soundcloud"
+  const safeUrl = urlAddressed && sourceUrl && /^https?:\/\//i.test(sourceUrl) ? sourceUrl : ""
   const safeId = /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : ""
   const safeHash = hash && /^[A-Za-z0-9]{1,64}$/.test(hash) ? hash : undefined
 
-  if (!known || !safeId) return null
+  if (!known) return null
+  if (urlAddressed ? !safeUrl : !safeId) return null
 
   const config = PROVIDERS[known]
 
@@ -57,7 +90,7 @@ export function EmbedFacade({ provider, id, hash }: { provider: string; id: stri
     return (
       <div className={`my-6 overflow-hidden rounded-xl border border-border ${config.frame}`}>
         <iframe
-          src={config.src(safeId, safeHash)}
+          src={config.src(urlAddressed ? safeUrl : safeId, safeHash)}
           title={config.label}
           loading="lazy"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; picture-in-picture"
