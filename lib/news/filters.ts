@@ -52,6 +52,9 @@ export function isNewsUrl(url: string): boolean {
   return !NOT_NEWS_PATHS.some((path) => lower.includes(path))
 }
 
+/** Default per-item news rule: ANN classifies by URL path. */
+const isNewsUrlForItem = (item: FeedItem): boolean => isNewsUrl(item.link)
+
 export function parseBlockedKeywords(raw: string | undefined | null): string[] {
   if (!raw) return []
   return raw
@@ -87,7 +90,28 @@ export function isWithinWindow(
   return ageMs <= maxAgeHours * 60 * 60 * 1000
 }
 
-export type FilterReason = "blocked_keyword" | "off_topic" | "not_news"
+export type FilterReason = "blocked_keyword" | "off_topic" | "not_news" | "duplicate_title"
+
+/**
+ * A title reduced to the words that carry meaning, so the same story from two
+ * publications compares equal: "Witch on the Holy Night Movie Unveils New Key
+ * Visual" and "Witch on the Holy Night movie unveils new key visual!" both
+ * become "witch on the holy night movie unveils new key visual".
+ *
+ * Returns an empty string for a title with no latin words at all (a Japanese
+ * headline, say). Callers must not dedupe on a short or empty key.
+ */
+export function titleKey(title: string): string {
+  return title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+}
+
+/** Short keys are too generic to prove two headlines are the same story. */
+const MIN_DUPLICATE_KEY_LENGTH = 12
 
 export type Selection = {
   accepted: FeedItem[]
@@ -110,6 +134,9 @@ export function selectFeedItems(
     blockedKeywords?: string[]
     /** guids already present in news_ingest — filtered out before insertion. */
     seen?: Iterable<string>
+    /** Per-source overrides; both default to the ANN rules. */
+    isNews?: (item: FeedItem) => boolean
+    isOnTopic?: (item: FeedItem) => boolean
   },
 ): Selection {
   const seen = new Set(options.seen ?? [])
@@ -118,6 +145,12 @@ export function selectFeedItems(
   const tooOld: FeedItem[] = []
   const filtered: { item: FeedItem; reason: FilterReason }[] = []
   const acceptedGuids = new Set<string>()
+  // Title key -> the source that already claimed it. Only a *different* source
+  // is treated as covering the same story twice; one publication repeating a
+  // headline is its own business and guid dedupe already covers it.
+  const acceptedTitles = new Map<string, string>()
+  const isNews = options.isNews ?? isNewsUrlForItem
+  const isOnTopic = options.isOnTopic ?? isAnimeRelated
 
   for (const item of items) {
     if (seen.has(item.guid)) continue
@@ -131,16 +164,29 @@ export function selectFeedItems(
       filtered.push({ item, reason: "blocked_keyword" })
       continue
     }
-    if (!isAnimeRelated(item)) {
+    // Two publications covering the same announcement would otherwise become
+    // two posts. The list order decides the winner (see interleave in
+    // lib/news/sources.ts), so the earlier source keeps the story.
+    const key = titleKey(item.title)
+    const sourceId = item.source?.id ?? "ann"
+    const claimedBy = key.length >= MIN_DUPLICATE_KEY_LENGTH ? acceptedTitles.get(key) : undefined
+    if (claimedBy !== undefined && claimedBy !== sourceId) {
+      filtered.push({ item, reason: "duplicate_title" })
+      continue
+    }
+    if (!isOnTopic(item)) {
       filtered.push({ item, reason: "off_topic" })
       continue
     }
-    if (!isNewsUrl(item.link)) {
+    if (!isNews(item)) {
       filtered.push({ item, reason: "not_news" })
       continue
     }
 
     acceptedGuids.add(item.guid)
+    if (key.length >= MIN_DUPLICATE_KEY_LENGTH && !acceptedTitles.has(key)) {
+      acceptedTitles.set(key, sourceId)
+    }
     accepted.push(item)
   }
 

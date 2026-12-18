@@ -121,13 +121,20 @@ export function parseYouTubeId(input: string | null | undefined): string | null 
   }
 
   const host = url.hostname.toLowerCase().replace(/^www\./, "")
-  if (host !== "youtube.com" && host !== "m.youtube.com" && host !== "youtube-nocookie.com" && host !== "youtu.be") {
-    return null
-  }
 
   const valid = (value: string | null | undefined): string | null => {
     const candidate = (value ?? "").trim()
     return /^[A-Za-z0-9_-]{6,64}$/.test(candidate) ? candidate : null
+  }
+
+  // Some publishers wrap the player in their own page and carry the id in the
+  // query string instead of pointing at youtube.com, e.g. Anime Corner's
+  // /acwp-direct/youtube-iframe-handler.html?yt_embed=<id>.
+  const wrapped = valid(url.searchParams.get("yt_embed"))
+  if (wrapped) return wrapped
+
+  if (host !== "youtube.com" && host !== "m.youtube.com" && host !== "youtube-nocookie.com" && host !== "youtu.be") {
+    return null
   }
 
   if (host === "youtu.be") {

@@ -17,6 +17,9 @@ const nextConfig = {
     remotePatterns: [
       { protocol: "https", hostname: "www.animenewsnetwork.com" },
       { protocol: "https", hostname: "cdn.animenewsnetwork.com" },
+      // Anime Corner article art (lib/news/image-hosts.ts keeps the two in sync).
+      { protocol: "https", hostname: "static.animecorner.me" },
+      { protocol: "https", hostname: "animecorner.me" },
       // AniList artwork for the upcoming anime cache (s4.anilist.co serves
       // every coverImage/bannerImage URL returned by graphql.anilist.co).
       { protocol: "https", hostname: "s4.anilist.co" },

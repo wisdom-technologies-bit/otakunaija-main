@@ -238,7 +238,7 @@ Caching: `unstable_cache` plus React `cache()` are used in `/vercel/share/v0-pro
 
 ### Automated anime news (`/api/cron/news`, `lib/news/*`)
 
-The automation reads Anime News Network's public RSS feed directly (no Consumet/Redis service), rewrites each story with Groq, and publishes it to the blog as a "News" post with `source_name` / `source_url` provenance. The schema it needs lives in `docs/sql/news-automation.sql` and is run by hand in the Neon SQL editor; the route never migrates.
+The automation reads the public RSS feeds of Anime News Network and Anime Corner directly (no Consumet/Redis service), rewrites each story with Groq, and publishes it to the blog as a "News" post with `source_name` / `source_url` provenance. The schema it needs lives in `docs/sql/news-automation.sql` and is run by hand in the Neon SQL editor; the route never migrates.
 
 - `GROQ_API_KEY` — **required** for rewriting. Sent as `Authorization: Bearer …` to `https://api.groq.com/openai/v1/chat/completions`. Without it the route returns 500 and publishes nothing (a `dry=1` run still works).
 - `GROQ_MODEL` — optional, default `llama-3.3-70b-versatile`.
@@ -249,8 +249,20 @@ The automation reads Anime News Network's public RSS feed directly (no Consumet/
 - Reviews, features, interviews, columns and contests from the feed are queued as `skipped` (`filtered:not_news`): they are editorial pieces, not news, and would otherwise be published under the News category with a news byline. Retry any of them from the admin Automation tab if you want them anyway.
 - `NEWS_FEED_URL` — optional override for the feed (default `https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w`).
 - `NEWS_FEED_STALE_HOURS` — default `3`, clamped to `1…72`. The feed's newest item must be younger than this, or the run stops trusting the feed and reads ANN's public news listing instead (`lib/news/ann-fallback.ts`).
+- `NEWS_SOURCES` — default `ann,animecorner`. Which publications the run reads; unknown names are ignored and an empty or unreadable value falls back to both, so a typo cannot switch every source off.
 
 **The listing fallback.** On 17 Dec 2026 ANN's RSS endpoint began answering HTTP 500 at the origin while article pages kept working. Cloudflare kept serving the last good copy as a stale cache, so the feed still returned `200` with a 20-hour-old newest item: a broken feed looked exactly like a quiet news day, and the cron reported success while publishing nothing. Every run now takes a second opinion. A feed whose newest item is inside `NEWS_FEED_STALE_HOURS` is used untouched, so a healthy run is byte-for-byte what it was. Otherwise `fetchFeedWithFallback()` reads `https://www.animenewsnetwork.com/news/`, parses the `.herald.box` cards, and merges the two lists by guid. The listing card carries the same cms id as the RSS `<guid>` (`…/cms/.<id>`), so an item is never queued twice. `feed ok: N items, newest X.Xh old` in the run log is how you tell which channel answered.
+
+**Sources.** A source is a feed plus the rules for reading its articles and for deciding what on its feed is news (`lib/news/sources.ts`). The queue, rewrite and publish steps never look at the publication: a row carries `source_name`, and the article fetcher routes by hostname.
+
+| Source | Feed | Article body | Not news |
+| --- | --- | --- | --- |
+| Anime News Network | `all/rss.xml`, with the `/news/` listing as fallback | `.KonaBody .meat` | `/review/`, `/feature/`, `/interview/`, `/column/`, `/contest/` paths |
+| Anime Corner | `https://animecorner.me/feed/` | `div.entry-content` | the `Rankings`, `Anime of the Week`, `Editorials` and `Reviews` categories |
+
+Anime Corner is WordPress, and three things about it are worth knowing before touching the scraper. Pictures are lazy: `src` holds a `data:` placeholder and the real file is in `data-src`, so the extractor takes `src` only when it is a real URL and otherwise falls through. Its `og:title` ends with " - Anime Corner", which is stripped, because the shared extractor prefers `og:title` (ANN's `<h1>` carries a section prefix). Video is a wrapper page, `/acwp-direct/youtube-iframe-handler.html?yt_embed=<id>`, so the YouTube id comes from the query string rather than a `youtube.com` host. The body is `.entry-content`, not `article`: the wider container also carries the author box and the related-posts strip.
+
+Each feed is read in its own right, so one publication being down does not stop the others: the run logs `AC feed failed: …` and publishes from the rest. The merged list is interleaved one item per source, so a small `NEWS_MAX_PER_RUN` takes from both instead of draining one. When two publications carry the same announcement, the normalized title matches, the earlier source in the list keeps it, and the second is queued as `skipped` with `filtered:duplicate_title`. A repeat within one publication is left alone; guid dedupe already covers it.
 ### Daily newsletter (`/api/cron/newsletter`, `/api/webhooks/brevo`, `lib/newsletter/*`)
 
 One issue per morning, prepared at 06:30 and sent at 07:00 Africa/Lagos. It signs people up with double opt-in, sends through Brevo's transactional API, records opens/clicks/bounces from Brevo webhooks, and needs the schema in `docs/sql/newsletter.sql`, which is run by hand in the Neon SQL editor; the routes never migrate.

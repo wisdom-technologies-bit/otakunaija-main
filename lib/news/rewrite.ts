@@ -70,6 +70,8 @@ export type RewriteInput = {
   text: string
   url: string
   topics: string[]
+  /** The publication the facts came from, so the editor prompt names it correctly. */
+  sourceName?: string
 }
 
 export type RewriteDeps = {
@@ -242,8 +244,11 @@ export function validateRewrite(
   return { ok: true }
 }
 
-const SYSTEM_PROMPT = `You are a news editor for OtakuNaija, an anime news blog for Nigerian anime fans.
-You receive the FACTS of a report published by Anime News Network. Write a NEW article from those facts.
+export const DEFAULT_SOURCE_NAME = "Anime News Network"
+
+function buildSystemPrompt(sourceName: string): string {
+  return `You are a news editor for OtakuNaija, an anime news blog for Nigerian anime fans.
+You receive the FACTS of a report published by ${sourceName}. Write a NEW article from those facts.
 
 Rules:
 - Use only facts present in the source text. Never add facts, names, numbers, dates, rumours or opinions of your own.
@@ -262,7 +267,7 @@ Rules:
   - Use a Markdown table only when the source gives comparable rows of data, for example dates, episode counts or platforms. Three columns at most, and never invent a cell.
 - Use **bold** sparingly, for a work or a person on first mention. Do not bold whole sentences.
 - Never output images, links, HTML, code blocks, blockquotes, emoji or a second title. Pictures and video are added separately.
-- Mention Anime News Network only if the source text itself says ANN reported or announced something.
+- Mention ${sourceName} only if the source text itself says ${sourceName} reported or announced something.
 - Never mention that the text is a rewrite, a summary, or AI-assisted. Never mention AI, models or prompts.
 
 Respond with a single JSON object and nothing else, with exactly these keys:
@@ -277,15 +282,17 @@ Respond with a single JSON object and nothing else, with exactly these keys:
   - "Guides" for explainers, release schedules, how-to-watch and where-to-read pieces, and rankings or "best of" lists.
   - "News" only when none of those fit: industry and business news, box office charts, obituaries, licences, events, or a series whose genre the source never makes clear.
   - A cast, staff, delay, trailer or finale announcement is filed under its series' topic when the genre is clear. Never answer "News" merely because the report is an announcement.`
+}
 
 function buildMessages(input: RewriteInput, rejection?: string) {
   const topics = input.topics.length ? input.topics.join(", ") : "unspecified"
+  const sourceName = input.sourceName?.trim() || DEFAULT_SOURCE_NAME
   const strict = rejection
     ? `\n\nIMPORTANT: your previous answer was rejected (${rejection}). Write a completely new article from scratch. Do not reuse any run of ${VERBATIM_RUN_LENGTH} or more consecutive words from the source, do not reuse the source headline, do not keep the source order of any list of names, roles or episodes (condense it instead), and keep the body at 220 words or more (up to 1000).`
     : ""
 
   return [
-    { role: "system" as const, content: `${SYSTEM_PROMPT}${strict}` },
+    { role: "system" as const, content: `${buildSystemPrompt(sourceName)}${strict}` },
     {
       role: "user" as const,
       content: `SOURCE TITLE: ${input.title}\nSOURCE URL: ${input.url}\nSOURCE TOPICS: ${topics}\n\nSOURCE TEXT:\n"""\n${input.text}\n"""`,

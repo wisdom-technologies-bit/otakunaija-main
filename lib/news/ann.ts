@@ -29,6 +29,14 @@ const FEED_TIMEOUT_MS = 15_000
 const ARTICLE_TIMEOUT_MS = 15_000
 const MAX_ARTICLE_CHARS = 12_000
 const MIN_ARTICLE_CHARS = 200
+/** A paragraph shorter than this is a caption, a label or a stray byline. */
+const MIN_PARAGRAPH_CHARS = 30
+/**
+ * A list entry is deliberate content, so it survives at a lower floor: a cast
+ * line like "Kumiko Aoki as Aoko Aozaki" is 26 characters and was being dropped
+ * from cast and staff lists.
+ */
+const MIN_LIST_ITEM_CHARS = 12
 
 export type FetchResult<T> = { ok: true; data: T } | { ok: false; error: string }
 
@@ -42,6 +50,12 @@ export type FeedItem = {
   publishedAt: string | null
   topics: string[]
   imageUrl: string | null
+  /**
+   * Which publication the item came from. Left unset by parseFeed() so the ANN
+   * reader keeps producing exactly what it always did; lib/news/sources.ts tags
+   * every item as it merges the enabled sources.
+   */
+  source?: { id: string; name: string }
 }
 
 export type ArticleContent = {
@@ -141,20 +155,24 @@ function safeCodePoint(code: number): string {
 }
 
 /** `//cdn…` → `https:`; `/news/…` → ANN absolute; anything else non-http is dropped. */
-export function normalizeUrl(input: string | null | undefined): string | null {
+export function normalizeUrl(input: string | null | undefined, base = ANN_SITE): string | null {
   if (!input) return null
   const url = input.trim()
   if (!url) return null
   if (url.startsWith("//")) return `https:${url}`
-  if (url.startsWith("/")) return `${ANN_SITE}${url}`
+  // A protocol-relative or root-relative path belongs to the site that served
+  // it, so the caller passes its own origin. A `data:` placeholder is not an
+  // image URL and is rejected here, which is what lets a lazy loader fall
+  // through to its `data-src`.
+  if (url.startsWith("/")) return `${base}${url}`
   if (/^https?:\/\//i.test(url)) return url
   return null
 }
 
-export function firstImageFromHtml(html: string | null | undefined): string | null {
+export function firstImageFromHtml(html: string | null | undefined, base = ANN_SITE): string | null {
   if (!html) return null
   const match = /<img[^>]+src=["']([^"']+)["']/i.exec(html)
-  return normalizeUrl(match?.[1] ?? null)
+  return normalizeUrl(match?.[1] ?? null, base)
 }
 
 function pickAttribute(node: unknown, attribute: string): string | null {
@@ -334,10 +352,29 @@ export function alignFromClass(className: string | undefined | null): "left" | "
  * ANN wraps news copy in `.KonaBody .meat`; we fall back to <article>/<main>
  * so a future redesign degrades instead of breaking.
  */
-export function extractArticle(html: string, url: string): FetchResult<ArticleContent> {
+export type ExtractOptions = {
+  /**
+   * Body containers to try, most specific first. The default is ANN's markup;
+   * another publication passes its own (see lib/news/animecorner.ts).
+   */
+  containers?: string[]
+  /**
+   * Origin that a root-relative URL belongs to. Defaults to ANN, so an article
+   * from another site must pass its own or its relative links would point here.
+   */
+  origin?: string
+}
+
+export function extractArticle(
+  html: string,
+  url: string,
+  options: ExtractOptions = {},
+): FetchResult<ArticleContent> {
   if (!html || html.trim().length === 0) return { ok: false, error: "empty_article_html" }
 
   const $ = cheerio.load(html)
+  const base = options.origin ?? ANN_SITE
+  const toUrl = (value: string | null | undefined) => normalizeUrl(value, base)
 
   // og:title is the clean headline; ANN's <h1> is prefixed with the section
   // ("News Spy×Family…"), so it is only a fallback.
@@ -348,11 +385,14 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
     null
 
   const ogImage =
-    normalizeUrl($('meta[property="og:image"]').attr("content")) ||
-    normalizeUrl($('meta[name="twitter:image"]').attr("content")) ||
-    normalizeUrl($('link[rel="image_src"]').attr("href"))
+    toUrl($('meta[property="og:image"]').attr("content")) ||
+    toUrl($('meta[name="twitter:image"]').attr("content")) ||
+    toUrl($('link[rel="image_src"]').attr("href"))
 
-  const containerSelectors = [".KonaBody .meat", ".KonaBody", "article", "[role='main']", "main"]
+  const containerSelectors =
+    options.containers && options.containers.length
+      ? options.containers
+      : [".KonaBody .meat", ".KonaBody", "article", "[role='main']", "main"]
   let container = $()
   for (const selector of containerSelectors) {
     const candidate = $(selector).first()
@@ -372,7 +412,7 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
   // no figures, no iframes, everything else untouched.
   const coverProbe = body.clone()
   coverProbe.find("figure, iframe").remove()
-  const imageUrl = ogImage ?? firstImageFromHtml(coverProbe.html() ?? "")
+  const imageUrl = ogImage ?? firstImageFromHtml(coverProbe.html() ?? "", base)
 
   /*
    * Media is read BEFORE the strip pass. The figure and the iframe still leave
@@ -385,7 +425,10 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
 
   const mediaFrom = (node: ReturnType<typeof $>): InlineMedia | null => {
     const img = node.is("img") ? node : node.find("img").first()
-    const src = normalizeUrl(img.attr("src") ?? img.attr("data-src") ?? null)
+    // `src` first (ANN), but a lazy loader ships a `data:` placeholder in `src`
+    // and the real file in `data-src` (Anime Corner), so a placeholder falls
+    // through instead of being published as the picture.
+    const src = toUrl(img.attr("src")) ?? toUrl(img.attr("data-src"))
     // The cover already shows the lede picture; showing it twice is noise.
     if (src && src !== ogImage) {
       const caption = cleanText(node.find("figcaption").not(".credit").first().text())
@@ -494,7 +537,7 @@ export function extractArticle(html: string, url: string): FetchResult<ArticleCo
 
     const text = cleanText(node.text())
     if (!text) return
-    if (text.length < 30) return
+    if (text.length < (node.is("li") ? MIN_LIST_ITEM_CHARS : MIN_PARAGRAPH_CHARS)) return
     if (/^source\s*:/i.test(text) || /^©/.test(text)) return
     if (seen.has(text)) return
     seen.add(text)

@@ -403,3 +403,53 @@ describe("runNewsIngest", () => {
     expect(deps.push).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("New on the blog:") }))
   })
 })
+
+describe("a run with more than one publication", () => {
+  const AC_LINK = "https://animecorner.me/witch-on-the-holy-night-movie-unveils-new-key-visual/"
+  const AC_ITEM: FeedItem = {
+    guid: AC_LINK,
+    title: "Witch on the Holy Night Movie Unveils New Key Visual",
+    link: AC_LINK,
+    description: "",
+    publishedAt: "2026-11-08T09:43:44.000Z",
+    topics: ["Anime News", "News"],
+    imageUrl: null,
+    source: { id: "animecorner", name: "Anime Corner" },
+  }
+
+  it("carries the publication through the queue, the rewrite and the post", async () => {
+    const { store, deps } = makeDeps({
+      fetchFeed: vi.fn(async () => ({ ok: true as const, data: { items: [AC_ITEM], notes: [] } })),
+      fetchArticle: vi.fn(async () => ({ ok: true as const, data: { ...ARTICLE, url: AC_LINK } })),
+    })
+
+    const result = await runNewsIngest({}, deps)
+
+    expect(result).toMatchObject({ fetched: 1, new: 1, published: 1, failed: 0 })
+    expect(store.rows[0].source_name).toBe("Anime Corner")
+    expect(store.rows[0].source_url).toBe(AC_LINK)
+    expect(deps.rewrite).toHaveBeenCalledWith(expect.objectContaining({ sourceName: "Anime Corner" }))
+    expect(store.posts[0].sourceName).toBe("Anime Corner")
+    expect(store.posts[0].sourceUrl).toBe(AC_LINK)
+  })
+
+  it("logs a source that was down without stopping the run", async () => {
+    const { deps } = makeDeps({
+      fetchFeed: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [FEED_ITEM], notes: ["AC feed failed: feed_http_503"] },
+      })),
+    })
+
+    const result = await runNewsIngest({}, deps)
+
+    expect(result.published).toBe(1)
+    expect(result.log).toContain("AC feed failed: feed_http_503")
+  })
+
+  it("keeps an untagged item on the ANN name, so older callers are unchanged", async () => {
+    const { store, deps } = makeDeps()
+    await runNewsIngest({}, deps)
+    expect(store.rows[0].source_name).toBe("Anime News Network")
+  })
+})

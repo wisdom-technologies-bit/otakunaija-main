@@ -1,10 +1,11 @@
-import { fetchArticle, type ArticleContent, type FeedItem } from "./ann"
-import { fetchFeedWithFallback, newestAgeHours } from "./ann-fallback"
+import type { ArticleContent, FeedItem } from "./ann"
+import { newestAgeHours } from "./ann-fallback"
 import { DEFAULT_MAX_AGE_HOURS, parseBlockedKeywords, selectFeedItems } from "./filters"
 import { copyImageToCloudinary, type CopyImageLike } from "./image"
 import { prepareMedia } from "./media-copy"
 import { publishIngestRow } from "./publish"
 import { rewriteArticle, type RewriteOutcome } from "./rewrite"
+import { fetchAllSources, fetchArticleForUrl, isNewsFor, isOnTopicFor, sourceForItem } from "./sources"
 import { sqlStore, type IngestRow, type NewsStore } from "./store"
 
 /**
@@ -12,9 +13,13 @@ import { sqlStore, type IngestRow, type NewsStore } from "./store"
  * against an in-memory store.
  *
  * Order of operations per run:
- *   1. fetch the ANN feed
- *   2. queue unseen items (72h window, on-topic, not blocklisted)
+ *   1. fetch every enabled source's feed and merge them (lib/news/sources.ts)
+ *   2. queue unseen items (72h window, on-topic, news, not blocklisted, and not
+ *      already covered by an earlier source in the same run)
  *   3. process up to `limit` rows: fetch article → rewrite → validate → publish
+ *
+ * A row carries `source_name`, so nothing below cares which publication it
+ * came from beyond routing the article fetch by URL.
  */
 
 export const DEFAULT_MAX_PER_RUN = 3
@@ -88,9 +93,17 @@ export type NewsRunResult = NewsRunCounts & {
 
 export type NewsRunDeps = {
   store: NewsStore
-  fetchFeed: (feedUrl?: string) => Promise<{ ok: true; data: { items: FeedItem[] } } | { ok: false; error: string }>
+  fetchFeed: (feedUrl?: string) => Promise<
+    { ok: true; data: { items: FeedItem[]; notes?: string[] } } | { ok: false; error: string }
+  >
   fetchArticle: (url: string) => Promise<{ ok: true; data: ArticleContent } | { ok: false; error: string }>
-  rewrite: (input: { title: string; text: string; url: string; topics: string[] }) => Promise<RewriteOutcome>
+  rewrite: (input: {
+    title: string
+    text: string
+    url: string
+    topics: string[]
+    sourceName?: string
+  }) => Promise<RewriteOutcome>
   copyImage: (imageUrl: string | null) => Promise<CopyImageLike>
   push: (payload: { title: string; path: string; image: string | null; message: string }) => Promise<void>
   now: () => Date
@@ -104,9 +117,10 @@ const defaultPush: NewsRunDeps["push"] = async ({ title, path, message }) => {
 
 export const defaultDeps: NewsRunDeps = {
   store: sqlStore,
-  // The RSS feed first, ANN's news listing when the feed looks broken or stale.
-  fetchFeed: () => fetchFeedWithFallback(),
-  fetchArticle,
+  // Every enabled source, merged; ANN's listing still backstops its own RSS.
+  fetchFeed: () => fetchAllSources(),
+  // Reads the article with the extractor that fits the URL's publication.
+  fetchArticle: fetchArticleForUrl,
   rewrite: rewriteArticle,
   copyImage: copyImageToCloudinary,
   push: defaultPush,
@@ -151,6 +165,8 @@ export async function runNewsIngest(
     return { ...counts, error: feed.error, log }
   }
 
+  for (const note of feed.data.notes ?? []) record(note)
+
   const items = feed.data.items
   counts.fetched = items.length
   const newestAge = newestAgeHours(items, resolved.now())
@@ -160,13 +176,15 @@ export async function runNewsIngest(
     now: resolved.now(),
     maxAgeHours: config.maxAgeHours,
     blockedKeywords: config.blockedKeywords,
+    isNews: isNewsFor,
+    isOnTopic: isOnTopicFor,
   })
   counts.skipped += selection.tooOld.length + selection.filtered.length
 
   const pendingRows = selection.accepted.map((item) => ({
     guid: item.guid,
     sourceUrl: item.link,
-    sourceName: "Anime News Network",
+    sourceName: sourceForItem(item).name,
     title: item.title,
     publishedAt: item.publishedAt,
     imageUrl: item.imageUrl,
@@ -177,7 +195,7 @@ export async function runNewsIngest(
   const skippedRows = selection.filtered.map(({ item, reason }) => ({
     guid: item.guid,
     sourceUrl: item.link,
-    sourceName: "Anime News Network",
+    sourceName: sourceForItem(item).name,
     title: item.title,
     publishedAt: item.publishedAt,
     imageUrl: item.imageUrl,
@@ -269,6 +287,7 @@ export async function runNewsIngest(
         text: articleResult.data.text,
         url: row.source_url,
         topics: row.topics ?? [],
+        sourceName: row.source_name ?? undefined,
       })
 
       if (!outcome.ok) {

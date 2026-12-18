@@ -13,6 +13,9 @@
 export const ALLOWED_COVER_HOSTS = [
   "www.animenewsnetwork.com",
   "cdn.animenewsnetwork.com",
+  // Anime Corner serves article art from its own CDN.
+  "static.animecorner.me",
+  "animecorner.me",
 ] as const
 
 export type AllowedCoverHost = (typeof ALLOWED_COVER_HOSTS)[number]
