@@ -1,4 +1,5 @@
-import { fetchArticle, fetchFeed, type ArticleContent, type FeedItem } from "./ann"
+import { fetchArticle, type ArticleContent, type FeedItem } from "./ann"
+import { fetchFeedWithFallback, newestAgeHours } from "./ann-fallback"
 import { DEFAULT_MAX_AGE_HOURS, parseBlockedKeywords, selectFeedItems } from "./filters"
 import { copyImageToCloudinary, type CopyImageLike } from "./image"
 import { prepareMedia } from "./media-copy"
@@ -103,7 +104,8 @@ const defaultPush: NewsRunDeps["push"] = async ({ title, path, message }) => {
 
 export const defaultDeps: NewsRunDeps = {
   store: sqlStore,
-  fetchFeed,
+  // The RSS feed first, ANN's news listing when the feed looks broken or stale.
+  fetchFeed: () => fetchFeedWithFallback(),
   fetchArticle,
   rewrite: rewriteArticle,
   copyImage: copyImageToCloudinary,
@@ -151,7 +153,8 @@ export async function runNewsIngest(
 
   const items = feed.data.items
   counts.fetched = items.length
-  record(`feed ok: ${items.length} items`)
+  const newestAge = newestAgeHours(items, resolved.now())
+  record(`feed ok: ${items.length} items${newestAge === null ? "" : `, newest ${newestAge.toFixed(1)}h old`}`)
 
   const selection = selectFeedItems(items, {
     now: resolved.now(),
