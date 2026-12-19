@@ -6,6 +6,7 @@ import { countWords } from "./rewrite"
 import { normalizeCopyResult, type CopyImageLike } from "./image"
 import { remoteCoverFallback } from "./image-hosts"
 import { assignChunks, splitContentChunks } from "@/lib/inline-media"
+import { detectMentions } from "@/lib/entities/detect"
 
 /**
  * Turns a rewritten ingest row into a published blog post.
@@ -162,10 +163,43 @@ export async function publishIngestRow(row: IngestRow, deps: PublishDeps): Promi
 
     // Publishing wins; a cover problem is recorded but never blocks the post.
     await store.setStatus(row.id, "published", { postId: created.id, error: imageReason })
+
+    /*
+     * Entity mentions, written only after the post exists and never allowed to
+     * fail the publish. This is the write side the news pipeline was missing:
+     * the Studio editor is the only other writer, so auto-published articles
+     * used to be invisible on every topic page and in "More about the same
+     * subjects". A missing entity table or a matcher problem is logged and
+     * swallowed, because the article is already live.
+     */
+    let mentionsWritten = 0
+    try {
+      /*
+       * Imported here, not at the top of the file: lib/entities/queries.ts
+       * builds a SQL fragment at module scope, so a static import would make
+       * every consumer of this module (including the unit tests) require a
+       * database just to load it.
+       */
+      const { listEntityNamesForMatching, rewriteMentions } = await import("@/lib/entities/queries")
+      const candidates = await listEntityNamesForMatching(800)
+      if (candidates.length > 0) {
+        const mentions = detectMentions(`${article.title}\n\n${article.content}`, candidates)
+        if (mentions.length > 0 && (await rewriteMentions("post", created.id, mentions))) {
+          mentionsWritten = mentions.length
+        }
+      }
+    } catch (error) {
+      deps.log?.(
+        `news: entity mentions not written for post ${created.id} (${
+          error instanceof Error ? error.message : String(error)
+        })`,
+      )
+    }
     deps.log?.(
       `news: published guid=${row.guid} post=${created.id} slug=${created.slug}` +
         (imageReason ? ` (image: ${imageReason})` : "") +
-        (inlineMedia.length ? ` (inline media: ${inlineMedia.length})` : ""),
+        (inlineMedia.length ? ` (inline media: ${inlineMedia.length})` : "") +
+        (mentionsWritten ? ` (entities: ${mentionsWritten})` : ""),
     )
     return {
       ok: true,
