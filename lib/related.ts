@@ -1,6 +1,7 @@
 import { cache } from "react"
 import { unstable_cache } from "next/cache"
 import { sql } from "./db"
+import { embedText, toVectorLiteral } from "./blog/embeddings"
 import type { Post } from "./post-meta"
 
 /**
@@ -135,4 +136,89 @@ export function mergeRelated(
     if (merged.length === limit) break
   }
   return merged
+}
+
+/**
+ * True when docs/sql/similar-embeddings.sql has been run: the pgvector
+ * extension is installed and `posts.embedding` exists. Checked once per process
+ * and cached, because it cannot change without a redeploy or a migration.
+ */
+let embeddingsReady: boolean | null = null
+
+export async function embeddingsAvailable(): Promise<boolean> {
+  if (embeddingsReady !== null) return embeddingsReady
+  try {
+    const rows = (await sql`
+      SELECT 1 AS ok
+        FROM information_schema.columns
+       WHERE table_name = 'posts' AND column_name = 'embedding'
+       LIMIT 1
+    `) as { ok: number }[]
+    embeddingsReady = rows.length > 0
+  } catch {
+    embeddingsReady = false
+  }
+  return embeddingsReady
+}
+
+/** For tests and for a process that has just run the migration. */
+export function resetEmbeddingsAvailability(): void {
+  embeddingsReady = null
+}
+
+/**
+ * Nearest articles by cosine distance in pgvector. Requires the column and the
+ * backfill: a post with no embedding is simply not a candidate.
+ */
+export async function similarPostsByVector(
+  slug: string,
+  text: string,
+  excludeSlugs: string[],
+  limit: number,
+): Promise<Post[]> {
+  const literal = toVectorLiteral(embedText(text))
+  const excludeCsv = excludeSlugs.filter(Boolean).join(",")
+  const rows = await sql`
+    SELECT p.*, 1 - (p.embedding <=> ${literal}::vector) AS similarity
+      FROM posts p
+     WHERE p.slug <> ${slug}
+       AND p.embedding IS NOT NULL
+       AND p.published_at <= NOW()
+       AND p.archived_at IS NULL
+       AND NOT (p.slug = ANY(string_to_array(${excludeCsv}, ',')))
+     ORDER BY p.embedding <=> ${literal}::vector
+     LIMIT ${limit}::int
+  `
+  return rows as Post[]
+}
+
+/**
+ * "Similar articles" for the article page: vectors when the extension is
+ * installed, full-text when it is not, so a deploy that lands before the SQL is
+ * run keeps working exactly as it does today.
+ */
+export async function similarArticles(
+  slug: string,
+  text: string,
+  excludeSlugs: string[],
+  limit: number,
+): Promise<Post[]> {
+  if (await embeddingsAvailable()) {
+    const byVector = await similarPostsByVector(slug, text, excludeSlugs, limit)
+    if (byVector.length > 0) return byVector
+  }
+  return similarPosts(slug, text, excludeSlugs, limit)
+}
+
+const _getSimilarArticles = cache(
+  unstable_cache(similarArticles, ["similar-articles"], { revalidate: 3600, tags: ["blog-all"] }),
+)
+
+export async function getSimilarArticles(
+  slug: string,
+  text: string,
+  excludeSlugs: string[],
+  limit = 3,
+): Promise<Post[]> {
+  return _getSimilarArticles(slug, text, excludeSlugs, limit)
 }
