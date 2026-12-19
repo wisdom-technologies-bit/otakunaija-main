@@ -459,7 +459,18 @@ export type SyncOptions = {
   deps?: AniListDeps
 }
 
-export type RemainingCounts = { entities: number; covers: number }
+export type RemainingCounts = {
+  /** Rows imported from AniList, whatever state they are in. */
+  entities: number
+  /** Rows still with no cover, among the types a cover exists for. */
+  covers: number
+  /**
+   * Rows not refreshed in the last hour. This is the number to watch on a
+   * backfill: run `mode=refresh` until it reaches zero, then let the daily cron
+   * keep it there.
+   */
+  stale: number
+}
 
 export type SyncResult = {
   ok: boolean
@@ -521,18 +532,35 @@ function recordsFor(kind: SyncKind, nodes: unknown[]): SyncRecord[] {
 }
 
 /** Counts the work left, so a cron loop knows when to stop. */
+/**
+ * Types AniList can give a cover for. A studio, company, topic or event has no
+ * image in the source, so counting them as "covers outstanding" would leave a
+ * permanent backlog that never clears, and the cron would look stuck forever.
+ */
+const COVER_TYPES = ["anime", "manga", "character", "person"]
+
 export async function remainingWork(): Promise<RemainingCounts> {
   try {
     const rows = (await sql`
       SELECT
-        count(*)::int AS entities,
-        count(*) FILTER (WHERE image_url IS NULL)::int AS covers
-      FROM entities
-      WHERE anilist_id IS NOT NULL AND status <> 'merged'
-    `) as { entities: number; covers: number }[]
-    return { entities: Number(rows[0]?.entities ?? 0), covers: Number(rows[0]?.covers ?? 0) }
+        (SELECT count(*)::int FROM entities
+          WHERE anilist_id IS NOT NULL AND status <> 'merged') AS entities,
+        (SELECT count(*)::int FROM entities
+          WHERE anilist_id IS NOT NULL AND status <> 'merged'
+            AND image_url IS NULL
+            AND type = ANY(${COVER_TYPES}::text[])) AS covers,
+        (SELECT count(*)::int FROM entities
+          WHERE anilist_id IS NOT NULL AND status <> 'merged'
+            AND updated_at < NOW() - INTERVAL '1 hour') AS stale
+    `) as { entities: number; covers: number; stale: number }[]
+    const row = rows[0]
+    return {
+      entities: Number(row?.entities ?? 0),
+      covers: Number(row?.covers ?? 0),
+      stale: Number(row?.stale ?? 0),
+    }
   } catch {
-    return { entities: 0, covers: 0 }
+    return { entities: 0, covers: 0, stale: 0 }
   }
 }
 
@@ -716,14 +744,24 @@ export async function refreshEntities(options: RefreshOptions = {}): Promise<Ref
   const covers: CoverCounts = { uploaded: 0, failed: 0, budget: coverBudget }
 
   if (!(await entitiesAvailable())) {
-    return { ok: false, error: "entity_tables_missing", refreshed: 0, failed: 0, missing: [], covers, remaining: { entities: 0, covers: 0 } }
+    return {
+      ok: false,
+      error: "entity_tables_missing",
+      refreshed: 0,
+      failed: 0,
+      missing: [],
+      covers,
+      remaining: { entities: 0, covers: 0, stale: 0 },
+    }
   }
 
   const rows = (await sql`
     SELECT id, type, anilist_id
       FROM entities
      WHERE anilist_id IS NOT NULL AND status <> 'merged'
-     ORDER BY updated_at ASC, id ASC
+     ORDER BY (image_url IS NULL AND type = ANY(${COVER_TYPES}::text[])) DESC,
+              updated_at ASC,
+              id ASC
      LIMIT ${limit}::int
   `) as { id: number; type: string; anilist_id: number }[]
 
