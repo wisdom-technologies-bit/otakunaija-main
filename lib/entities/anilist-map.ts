@@ -201,6 +201,46 @@ function firstTitle(title: AniListTitle | null | undefined): string | null {
   return text(title?.english) ?? text(title?.romaji) ?? text(title?.native)
 }
 
+/**
+ * Words that make a subtitle a marker rather than a name. "Demon Slayer: Kimetsu
+ * no Yaiba" answers to "Demon Slayer"; "Attack on Titan: The Movie" must not
+ * start answering to "Attack on Titan", because that is the series.
+ */
+const GENERIC_TAIL = new Set([
+  "movie",
+  "film",
+  "the movie",
+  "ova",
+  "ona",
+  "special",
+  "specials",
+  "final season",
+  "final chapter",
+  "part",
+  "season",
+  "recap",
+  "compilation",
+  "picture drama",
+  "short",
+  "pilot",
+])
+
+/**
+ * The part of a title before the colon, when it is how people actually write
+ * it. Articles say "Demon Slayer"; AniList calls the entity "Demon Slayer:
+ * Kimetsu no Yaiba", and without this the most obvious mention in the article
+ * matches nothing. Titles whose tail is a release marker are left alone.
+ */
+function shortTitleAlias(name: string): string | null {
+  const cut = name.indexOf(":")
+  if (cut < 8) return null
+  const head = oneLine(name.slice(0, cut), 120)
+  const tail = oneLine(name.slice(cut + 1).replace(/^\s*/, ""), 120)
+  if (!head || head.length < 8) return null
+  if (!tail || GENERIC_TAIL.has(tail.toLowerCase())) return null
+  return head
+}
+
 function aliasesFor(name: string, candidates: (string | null | undefined)[]): string[] {
   const seen = new Set<string>([name.trim().toLowerCase()])
   const out: string[] = []
@@ -285,7 +325,12 @@ export function recordFromMedia(kind: "anime" | "manga", node: MediaNode): SyncR
     malId: numberOrNull(node.idMal),
     name,
     nativeName: text(node.title?.native),
-    aliases: aliasesFor(name, [node.title?.romaji, node.title?.english, ...(node.synonyms ?? [])]),
+    aliases: aliasesFor(name, [
+      shortTitleAlias(name),
+      node.title?.romaji,
+      node.title?.english,
+      ...(node.synonyms ?? []),
+    ]),
     summary,
     bodyMd: synopsisBody(node.description, node.siteUrl),
     facts,

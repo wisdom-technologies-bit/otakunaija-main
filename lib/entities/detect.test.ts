@@ -32,3 +32,18 @@ describe("detectMentions", () => {
     expect(detectMentions("Sakamoto Days", [])).toEqual([])
   })
 })
+
+describe("a term two entities claim", () => {
+  it("goes to the entity whose own name it is, not to an alias", () => {
+    const series = { id: 1, name: "My Hero Academia", terms: ["My Hero Academia"] }
+    const movie = { id: 2, name: "My Hero Academia: Two Heroes", terms: ["My Hero Academia", "My Hero Academia: Two Heroes"] }
+
+    // The movie's short alias is offered first, so order cannot be the decider.
+    expect(detectMentions("My Hero Academia returns this spring.", [movie, series])).toEqual([
+      { entityId: 1, count: 1, firstPosition: 0 },
+    ])
+    expect(detectMentions("My Hero Academia: Two Heroes is in cinemas.", [movie, series])).toEqual([
+      { entityId: 2, count: 1, firstPosition: 0 },
+    ])
+  })
+})

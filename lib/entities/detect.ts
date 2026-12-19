@@ -12,7 +12,12 @@ import type { EntityMentionInput } from "./types"
  * It is deliberately cheap: one pass over the text for the whole dictionary.
  */
 
-export type DetectableEntity = { id: number; terms: string[] }
+/**
+ * `name` is optional and only used to break ties: when two entities claim the
+ * same term, the one whose own name it is wins. "My Hero Academia" is the
+ * series; the movie's short alias must not take it away from the series.
+ */
+export type DetectableEntity = { id: number; terms: string[]; name?: string }
 
 /** Shorter than this is a word, not a name: "It", "Air", "K". */
 const MIN_TERM_LENGTH = 4
@@ -21,11 +26,23 @@ const BOUNDARY = /[\p{L}\p{N}]/u
 export function detectMentions(text: string, entities: DetectableEntity[]): EntityMentionInput[] {
   if (!text || entities.length === 0) return []
 
-  const terms: { entity: number; term: string }[] = []
+  const terms: { entity: number; term: string; exact: boolean }[] = []
+  const claimed = new Map<string, boolean>()
   for (let index = 0; index < entities.length; index += 1) {
+    const name = entities[index].name?.trim().toLowerCase() ?? ""
     for (const raw of entities[index].terms) {
       const term = raw.trim()
-      if (term.length >= MIN_TERM_LENGTH) terms.push({ entity: index, term })
+      if (term.length < MIN_TERM_LENGTH) continue
+      const key = term.toLowerCase()
+      const exact = key === name
+      // An exact name always displaces an alias already holding the term.
+      if (claimed.has(key) && !exact) continue
+      if (claimed.has(key)) {
+        const existing = terms.findIndex((entry) => entry.term.toLowerCase() === key)
+        if (existing >= 0) terms.splice(existing, 1)
+      }
+      claimed.set(key, exact)
+      terms.push({ entity: index, term, exact })
     }
   }
   if (terms.length === 0) return []
