@@ -228,6 +228,29 @@ function recordFor(overrides: Partial<SyncRecord> = {}): SyncRecord {
   }
 }
 
+describe("covers", () => {
+  it("takes the portrait for a character and a person, and none for a studio", () => {
+    const character = recordFromCharacter({
+      id: 127691,
+      name: { full: "Satoru Gojou" },
+      image: { large: "https://s4.anilist.co/character/127691.png" },
+    })
+    expect(character?.coverUrl).toBe("https://s4.anilist.co/character/127691.png")
+
+    const staff = recordFromStaff({
+      id: 95591,
+      name: { full: "Kenjirou Tsuda" },
+      image: { large: "https://s4.anilist.co/staff/95591.jpg" },
+    })
+    expect(staff?.coverUrl).toBe("https://s4.anilist.co/staff/95591.jpg")
+
+    // AniList carries no studio image. Remaining-count logic depends on this
+    // staying null, so it is asserted rather than assumed.
+    const studio = recordFromStudio({ id: 2, name: "Kyoto Animation", isAnimationStudio: true })
+    expect(studio?.coverUrl).toBeNull()
+  })
+})
+
 describe("writing a record", () => {
   beforeAll(async () => {
     await sql`DELETE FROM entities WHERE anilist_id = 910100`

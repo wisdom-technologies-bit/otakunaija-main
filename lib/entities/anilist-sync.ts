@@ -148,6 +148,7 @@ const QUERIES: Record<Exclude<Collection, "genres">, string> = {
       characters(sort: FAVOURITES_DESC) {
         id
         name { full native alternative }
+        image { large }
         description(asHtml: false)
         siteUrl
         media(perPage: 1, sort: POPULARITY_DESC) { nodes { id title { romaji english } } }
@@ -159,6 +160,7 @@ const QUERIES: Record<Exclude<Collection, "genres">, string> = {
       staff(sort: FAVOURITES_DESC) {
         id
         name { full native alternative }
+        image { large }
         description(asHtml: false)
         primaryOccupations
         dateOfBirth { year }
@@ -193,6 +195,7 @@ const BY_ID_QUERIES: Record<Exclude<Collection, "genres">, string> = {
       characters(id_in: $ids) {
         id
         name { full native alternative }
+        image { large }
         description(asHtml: false)
         siteUrl
         media(perPage: 1, sort: POPULARITY_DESC) { nodes { id title { romaji english } } }
@@ -204,6 +207,7 @@ const BY_ID_QUERIES: Record<Exclude<Collection, "genres">, string> = {
       staff(id_in: $ids) {
         id
         name { full native alternative }
+        image { large }
         description(asHtml: false)
         primaryOccupations
         dateOfBirth { year }
