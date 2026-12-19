@@ -32,6 +32,7 @@ import { sql } from "@/lib/db"
 import { fetchAniList } from "./anilist"
 import { entitiesAvailable, slugifyEntity } from "./queries"
 import { EVENT_SEED } from "./events-seed"
+import { readSyncCursor, writeSyncCursor } from "./sync-state"
 import {
   oneLine,
   recordFromCharacter,
@@ -406,42 +407,6 @@ export async function attachCover(record: SyncRecord): Promise<boolean> {
 }
 
 /* ------------------------------------------------------------------ *
- * Sweep cursor
- * ------------------------------------------------------------------ */
-
-/**
- * Where the next sweep of a kind should start.
- *
- * Without this the cron re-read AniList's page 1 every day and the table could
- * never hold more than the first `pages * perPage` records. The cursor lives in
- * `entity_sync_state`; when that table has not been created yet (the SQL is
- * optional) the sweep starts at page 1, exactly as before.
- */
-async function readCursor(kind: SyncKind): Promise<number> {
-  try {
-    const rows = (await sql`SELECT next_page FROM entity_sync_state WHERE kind = ${kind} LIMIT 1`) as {
-      next_page: number
-    }[]
-    const page = Number(rows[0]?.next_page ?? 1)
-    return Number.isFinite(page) && page >= 1 ? page : 1
-  } catch {
-    return 1
-  }
-}
-
-async function writeCursor(kind: SyncKind, nextPage: number): Promise<void> {
-  try {
-    await sql`
-      INSERT INTO entity_sync_state (kind, next_page, updated_at)
-      VALUES (${kind}, ${nextPage}, now())
-      ON CONFLICT (kind) DO UPDATE SET next_page = EXCLUDED.next_page, updated_at = now()
-    `
-  } catch {
-    // No state table: the next run starts at page 1. Nothing breaks.
-  }
-}
-
-/* ------------------------------------------------------------------ *
  * Sweep
  * ------------------------------------------------------------------ */
 
@@ -649,7 +614,7 @@ export async function syncAniList(options: SyncOptions = {}): Promise<SyncResult
     }
 
     const collection = COLLECTION_OF[kind] as Exclude<Collection, "genres">
-    const startPage = options.startPage ? clamp(options.startPage, 1, ANILIST_PAGE_CAP) : await readCursor(kind)
+    const startPage = options.startPage ? clamp(options.startPage, 1, ANILIST_PAGE_CAP) : Math.max(1, await readSyncCursor(kind))
     let nextPage = startPage
 
     for (let offset = 0; offset < pages; offset += 1) {
@@ -686,7 +651,7 @@ export async function syncAniList(options: SyncOptions = {}): Promise<SyncResult
     }
 
     cursor[kind] = nextPage
-    if (!dry) await writeCursor(kind, nextPage)
+    if (!dry) await writeSyncCursor(kind, nextPage)
     counts.push(tally)
   }
 

@@ -83,7 +83,7 @@ curl -sS -H "Authorization: Bearer $CRON_SECRET" \
 | `/api/cron/entities-sync?pages=2` | once a day | Sweep. 50 records per page, 800ms apart. The cursor carries on where the last run stopped, so the table keeps growing instead of re-reading page 1. |
 | `/api/cron/entities-sync?mode=refresh&limit=100` | once a day, or every 15 minutes until `remaining.entities` stops falling | Re-fetches the rows already in the table by AniList id and fills in every column. This is what fills a table imported before the sync asked for the full record. |
 | `/api/cron/entities-sync?mode=link` | after a refresh | Points anime entities at the matching `series` row (exact `anilist_id`, then a unique normalised title). |
-| `/api/cron/entity-mentions?limit=25` | every 15 minutes until `remaining` is 0 | Then remove the schedule. One-off catch-up for articles published before mentions existed. |
+| `/api/cron/entity-mentions?limit=100` | every 15 minutes until `wrapped` comes back true | Then remove the schedule. One-off catch-up for articles published before mentions existed. |
 | `/api/cron/post-embeddings?limit=50` | every 15 minutes until `remaining` is 0 | Then remove the schedule, or leave it weekly as a safety net. |
 
 Order for a first run on a fresh database: sync entities first (so the matcher
@@ -91,7 +91,15 @@ has names), then mentions, then embeddings.
 
 `dry=1` on every route reports counts without writing. `covers=N` caps how many
 covers a run uploads (0 to 40); `kinds=anime,manga,…` narrows a sweep;
-`start_page=N` ignores the cursor.
+`start_page=N` ignores the sweep cursor; `after=<post id>` and `restart=1` move
+the mentions cursor.
+
+Both backfills walk forward through a cursor in `entity_sync_state`, so a batch
+is never the same batch twice. That matters most for mentions: a post whose text
+names nothing we know gets no rows, and without a cursor those posts pile up at
+the front of the queue until the walk stops moving and `remaining` freezes.
+`remaining` is therefore a property of the corpus (how many posts have no
+mention rows at all), and `wrapped` is how you know the walk finished.
 
 ## Two traps worth knowing
 
