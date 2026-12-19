@@ -39,7 +39,7 @@ import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { mentionedEntityIds } from "@/lib/studio/mentions"
 import { entityLinkMap, entitiesForPost, listEntityNamesForMatching, relatedPostsByEntity } from "@/lib/entities/queries"
 import { createEntityLinker } from "@/lib/entities/autolink"
-import { getRelatedPostsByTags, getSimilarPosts, mergeRelated } from "@/lib/related"
+import { getRelatedPostsByTags, getSimilarArticles, mergeRelated } from "@/lib/related"
 import { ENTITY_TYPE_LABELS } from "@/lib/entities/types"
 import MentionCardsLazy from "@/components/topics/mention-cards-lazy"
 import { resolveSlugRedirect } from "@/lib/studio/slug-redirects"
@@ -203,7 +203,7 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   const related = mergeRelated(post.slug, byTag, byCategory, 3)
   // A different question from "related": wording similarity, so a reader on a
   // trailer story also sees the box-office story that shares no tag.
-  const similar = await getSimilarPosts(
+  const similar = await getSimilarArticles(
     post.slug,
     `${post.title} ${post.excerpt ?? ""}`,
     [post.slug, ...related.map((item) => item.slug)],
