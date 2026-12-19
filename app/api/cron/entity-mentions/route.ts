@@ -62,7 +62,7 @@ async function handle(request: NextRequest) {
   const requested = Number.parseInt(params.get("limit") ?? "", 10)
   const limit = Number.isFinite(requested) ? Math.min(Math.max(requested, 1), MAX_LIMIT) : DEFAULT_LIMIT
 
-  const entities = await listEntityNamesForMatching(800)
+  const entities = await listEntityNamesForMatching()
   if (entities.length === 0) {
     return NextResponse.json({ scanned: 0, written: 0, mentions: 0, remaining: 0, dry, note: "no_entities" })
   }

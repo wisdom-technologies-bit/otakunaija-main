@@ -17,13 +17,6 @@ import type {
 } from "./types"
 import { entityYear, isEntityType } from "./types"
 
-/**
- * `sql.join` and `sql.fragment` exist at runtime (lib/db.ts forwards them) but
- * the Neon type for the tagged template does not declare them.
- */
-type FragmentCapable = { join: (parts: unknown[], separator: unknown) => unknown }
-const sqlf = sql as unknown as FragmentCapable
-
 let availability: boolean | null = null
 
 /** True once the entity tables exist. Cached per process after the first look. */
@@ -241,7 +234,7 @@ const _entityNames = unstable_cache(
           OR (status = 'pending' AND ${contributorId}::bigint IS NOT NULL
               AND created_by_type = 'contributor' AND created_by = ${contributorId?.toString() ?? null})
        ORDER BY updated_at DESC
-       LIMIT ${Math.min(Math.max(limit, 1), 2000)}::int
+       LIMIT ${Math.min(Math.max(limit, 1), MATCHING_NAME_LIMIT)}::int
     `) as { id: number; type: string; name: string; slug: string; native_name: string | null; aliases: string[] | null; status: string }[]
     return rows.map((row) => ({
       id: Number(row.id),
@@ -256,8 +249,21 @@ const _entityNames = unstable_cache(
   { revalidate: 60, tags: ["entity-names"] },
 )
 
+/**
+ * Every name the matcher may link, for mention detection and autolinking.
+ *
+ * The default is the whole table, not a sample. It used to default to 500 and
+ * every caller passed 800, which silently capped detection: past 800 entities
+ * the linker only ever saw the most recently touched rows, so older names
+ * stopped producing mentions and links with no error anywhere. Building the
+ * Aho-Corasick automaton over tens of thousands of terms costs milliseconds,
+ * and the result is cached under the `entity-names` tag, so there is no reason
+ * to truncate. `limit` stays only so a caller can ask for a preview.
+ */
+export const MATCHING_NAME_LIMIT = 20_000
+
 export async function listEntityNamesForMatching(
-  limit = 500,
+  limit = MATCHING_NAME_LIMIT,
   contributorId: number | null = null,
 ): Promise<{ id: number; type: EntityType; name: string; slug: string; terms: string[]; status: string }[]> {
   if (!(await entitiesAvailable())) return []
@@ -523,23 +529,40 @@ export async function rewriteMentions(
       await sql`DELETE FROM entity_mentions WHERE source_type = ${sourceType} AND source_id = ${sourceId}`
       return true
     }
-    // One statement: the DELETE and the INSERT share a snapshot, so a reader
-    // never sees the article's mentions half-rewritten. (The Neon HTTP driver
-    // has no multi-statement transaction, which is why this is a CTE and not
-    // BEGIN/COMMIT.)
-    const values = sqlf.join(
-      clean.map(
-        (mention) =>
-          sql`(${mention.entityId}, ${sourceType}, ${sourceId}, ${Math.max(1, mention.count)}, ${Math.max(0, mention.firstPosition)})`,
-      ),
-      sql`, `,
+    /*
+     * One statement: the DELETE and the INSERT share a snapshot, so a reader
+     * never sees the article's mentions half-rewritten. (The Neon HTTP driver
+     * has no multi-statement transaction, which is why this is a CTE and not
+     * BEGIN/COMMIT.)
+     *
+     * The rows travel as ONE json parameter, unpacked by jsonb_to_recordset,
+     * and not as a list of `(…)` tuples joined with `sql.join`. Two reasons,
+     * both learned the hard way:
+     *
+     *  - `@neondatabase/serverless` has no `sql.join` on its tagged template
+     *    (only `query`, `unsafe` and `transaction`). The tuple form threw
+     *    `sql.join is not a function` on every write in production while
+     *    passing against the local `pg` driver, which does implement it. That
+     *    is why `entity_mentions` stayed empty while this route answered 200 to
+     *    a dry run and 500 to a real one.
+     *  - A JSON string needs nothing from the driver beyond a text parameter,
+     *    so the statement cannot depend on how a driver serialises arrays.
+     */
+    const payload = JSON.stringify(
+      clean.map((mention) => ({
+        entity_id: mention.entityId,
+        count: Math.max(1, mention.count),
+        first_position: Math.max(0, mention.firstPosition),
+      })),
     )
     await sql`
       WITH cleared AS (
         DELETE FROM entity_mentions WHERE source_type = ${sourceType} AND source_id = ${sourceId}
       )
       INSERT INTO entity_mentions (entity_id, source_type, source_id, count, first_position)
-      VALUES ${values}
+      SELECT rows.entity_id, ${sourceType}, ${sourceId}, rows.count, rows.first_position
+        FROM jsonb_to_recordset(${payload}::jsonb)
+             AS rows(entity_id bigint, count int, first_position int)
       ON CONFLICT (entity_id, source_type, source_id) DO UPDATE
         SET count = EXCLUDED.count, first_position = EXCLUDED.first_position
     `

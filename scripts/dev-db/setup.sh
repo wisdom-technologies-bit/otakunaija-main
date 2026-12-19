@@ -29,6 +29,7 @@ for file in \
   docs/sql/studio-51.sql \
   docs/sql/studio-52.sql \
   docs/sql/entities-53.sql \
+  docs/sql/entities-53b-sync-state.sql \
   docs/sql/reader-54.sql
 do
   if [ -f "$file" ]; then

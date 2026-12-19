@@ -34,10 +34,19 @@ export const ENTITY_TYPE_LABELS: Record<EntityType, string> = {
   topic: "Topic",
 }
 
-/** A fact value: plain text, a number, a link, or a pointer to another entity. */
+/**
+ * A fact value: plain text, a number, a list of names, a link, or a pointer to
+ * another entity.
+ *
+ * `string[]` is here because imported facts arrive as lists (an anime's
+ * studios, its genres, a studio's notable works). The reader and the admin form
+ * already render a list as a comma-joined line, so the type now says so instead
+ * of the importer casting around it.
+ */
 export type FactValue =
   | string
   | number
+  | string[]
   | { kind: "entity"; entityId: number; label: string }
   | { kind: "link"; href: string; label: string }
   | { kind: "entities"; items: { entityId: number; label: string }[] }

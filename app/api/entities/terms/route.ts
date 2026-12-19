@@ -16,7 +16,7 @@ export async function GET() {
   const admin = contributor ? null : await getAdminSession()
   if (!contributor && !admin) return NextResponse.json({ error: "Sign in." }, { status: 401 })
 
-  const rows = await listEntityNamesForMatching(500, contributor?.id ?? null)
+  const rows = await listEntityNamesForMatching(undefined, contributor?.id ?? null)
   return NextResponse.json(
     { entities: rows },
     {
