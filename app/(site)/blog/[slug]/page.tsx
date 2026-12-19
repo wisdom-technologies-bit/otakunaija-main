@@ -38,6 +38,7 @@ import { cloudinaryBlurUrl, mediaAssetForUrl } from "@/lib/studio/media-assets"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { mentionedEntityIds } from "@/lib/studio/mentions"
 import { entityLinkMap, entitiesForPost, relatedPostsByEntity } from "@/lib/entities/queries"
+import { getRelatedPostsByTags, getSimilarPosts, mergeRelated } from "@/lib/related"
 import { ENTITY_TYPE_LABELS } from "@/lib/entities/types"
 import MentionCardsLazy from "@/components/topics/mention-cards-lazy"
 import { resolveSlugRedirect } from "@/lib/studio/slug-redirects"
@@ -173,11 +174,24 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   const contributor = post.contributor_id ? await getContributorById(post.contributor_id) : null
   const authorUrl = contributor ? `https://otakunaija.name.ng/authors/${contributor.slug}` : "https://otakunaija.name.ng"
 
-  const [related, recent, trending] = await Promise.all([
+  // Tag matches first, category only to top up: every rewritten report is filed
+  // under "News", so a pure category list recommends an arbitrary story.
+  const postTags = (post.tags ?? []).filter((tag): tag is string => Boolean(tag))
+  const [byTag, byCategory, recent, trending] = await Promise.all([
+    postTags.length > 0 ? getRelatedPostsByTags(post.slug, postTags, post.category, 3) : Promise.resolve([]),
     getRelatedPosts(post.slug, post.category, 3),
     getRecentPosts(4),
     getTrendingPosts(5),
   ])
+  const related = mergeRelated(post.slug, byTag, byCategory, 3)
+  // A different question from "related": wording similarity, so a reader on a
+  // trailer story also sees the box-office story that shares no tag.
+  const similar = await getSimilarPosts(
+    post.slug,
+    `${post.title} ${post.excerpt ?? ""}`,
+    [post.slug, ...related.map((item) => item.slug)],
+    3,
+  )
 
   // Split the markdown into paragraphs. The publisher used the same helper to
   // place in-body media, so a picture follows the paragraph it was written for.
@@ -563,6 +577,22 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                   <h2 className="font-display text-2xl md:text-3xl font-bold">Related articles</h2>
                   <div className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
                     {related.map((p) => (
+                      <PostCard key={p.id} post={p} />
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
+              {similar.length > 0 ? (
+                <section aria-labelledby="similar-articles" className="cv-auto mt-14">
+                  <h2 id="similar-articles" className="font-display text-2xl md:text-3xl font-bold">
+                    Similar articles
+                  </h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Closest reads by wording and subject, not just the same category.
+                  </p>
+                  <div className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                    {similar.map((p) => (
                       <PostCard key={p.id} post={p} />
                     ))}
                   </div>

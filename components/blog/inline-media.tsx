@@ -71,7 +71,7 @@ export function InlineMediaBlock({ items }: { items: InlineMedia[] }) {
                   : "my-8 clear-both"
             }
           >
-            <span className="block overflow-hidden rounded-xl border border-border">
+            <span className="flex justify-center overflow-hidden rounded-xl border border-border bg-muted/30">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={item.src}
@@ -80,7 +80,7 @@ export function InlineMediaBlock({ items }: { items: InlineMedia[] }) {
                 alt={item.alt ?? ""}
                 loading="lazy"
                 decoding="async"
-                className="h-auto w-full"
+                className="h-auto max-h-[72vh] w-full object-contain"
               />
             </span>
             {item.caption || item.credit ? (
