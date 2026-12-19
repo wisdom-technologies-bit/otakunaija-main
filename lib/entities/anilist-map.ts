@@ -55,6 +55,7 @@ export type CharacterNode = {
   id?: number | null
   name?: { full?: string | null; native?: string | null; alternative?: string[] | null } | null
   description?: string | null
+  image?: { large?: string | null } | null
   siteUrl?: string | null
   media?: { nodes?: NamedNode[] | null } | null
 }
@@ -63,6 +64,7 @@ export type StaffNode = {
   id?: number | null
   name?: { full?: string | null; native?: string | null; alternative?: string[] | null } | null
   description?: string | null
+  image?: { large?: string | null } | null
   primaryOccupations?: string[] | null
   dateOfBirth?: { year?: number | null } | null
   homeTown?: string | null
@@ -311,7 +313,7 @@ export function recordFromCharacter(node: CharacterNode): SyncRecord | null {
     summary: summaryFrom(["Character", series]),
     bodyMd: synopsisBody(node.description, node.siteUrl),
     facts,
-    coverUrl: null,
+    coverUrl: text(node.image?.large, 2048),
     siteUrl: text(node.siteUrl),
   }
 }
@@ -343,7 +345,7 @@ export function recordFromStaff(node: StaffNode): SyncRecord | null {
     summary: summaryFrom([roles.join(", ") || "Person", born ? `born ${born}` : null, homeTown]),
     bodyMd: synopsisBody(node.description, node.siteUrl),
     facts,
-    coverUrl: null,
+    coverUrl: text(node.image?.large, 2048),
     siteUrl: text(node.siteUrl),
   }
 }
@@ -377,6 +379,8 @@ export function recordFromStudio(node: StudioNode): SyncRecord | null {
     summary: summaryFrom([isAnimationStudio ? "Animation studio" : "Production company or licensor", works.join(", ")]),
     bodyMd: null,
     facts,
+    // AniList carries no image for a studio or a company, so this stays null on
+    // purpose. remainingWork() knows, and does not count these as missing.
     coverUrl: null,
     siteUrl: text(node.siteUrl),
   }
