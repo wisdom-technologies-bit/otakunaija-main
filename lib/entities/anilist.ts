@@ -5,6 +5,9 @@
  *
  * - Every request goes through the shared safe fetcher (lib/net/safe-fetch.ts).
  *   No bare `fetch` to a remote host anywhere in the entity code.
+ * - POST, not GET. AniList answers a GET with 404 "Use POST request to access
+ *   graphql subdomain", so the query travels as a JSON body. That is also why
+ *   the safe fetcher grew an optional request body.
  * - A result is cached in `entity_anilist_cache` for 24 hours, so ten writers
  *   searching "One Piece" cost AniList one request.
  * - A local throttle runs in front of the API. When it refuses, the caller gets
@@ -16,7 +19,7 @@
  *   and the admin screens, both server-side.
  */
 import { sql } from "@/lib/db"
-import { safeFetch, SafeFetchError, type SafeFetchTransport } from "@/lib/net/safe-fetch"
+import { safeFetch, SafeFetchError, type DnsResolver, type SafeFetchTransport } from "@/lib/net/safe-fetch"
 import { createRateLimiter } from "@/lib/newsletter/rate-limit"
 
 const ENDPOINT = "https://graphql.anilist.co"
@@ -262,13 +265,14 @@ export async function searchAniList(
     return { ok: false, busy: true, message: "AniList is busy, try again in a minute." }
   }
 
-  const url = `${ENDPOINT}?query=${encodeURIComponent(QUERIES[kind])}&variables=${encodeURIComponent(JSON.stringify({ search: q }))}`
+  const payload = JSON.stringify({ query: QUERIES[kind], variables: { search: q } })
 
   const attempt = async (retry: boolean): Promise<AniListOutcome> => {
     try {
-      const response = await safeFetch(url, {
-        method: "GET",
+      const response = await safeFetch(ENDPOINT, {
+        method: "POST",
         headers: { accept: "application/json", "content-type": "application/json" },
+        body: payload,
         timeoutMs: 8000,
         maxBytes: 512 * 1024,
         readBody: true,
@@ -306,6 +310,86 @@ export async function searchAniList(
     } catch (error) {
       const message = error instanceof SafeFetchError ? `safe fetch refused: ${error.code}` : "network error"
       logOnce(`AniList request failed: ${message}`, error)
+      return { ok: false, busy: true, message: "AniList is busy, try again in a minute." }
+    }
+  }
+
+  return attempt(false)
+}
+
+/**
+ * One raw AniList request, for the bulk sync and the refresh pass.
+ *
+ * Same rules as `searchAniList`: the shared throttle, the shared safe fetcher,
+ * and one retry that honours `Retry-After`. It is GET with the query in the URL
+ * because the safe fetcher never sends a body, and AniList accepts queries that
+ * way. Nothing is cached here: the caller decides what to keep.
+ */
+export type AniListRawOutcome =
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; busy: boolean; message: string }
+
+export async function fetchAniList(
+  query: string,
+  variables: Record<string, unknown> = {},
+  deps: { transport?: SafeFetchTransport; resolver?: DnsResolver; now?: Date; timeoutMs?: number } = {},
+): Promise<AniListRawOutcome> {
+  const now = deps.now ?? new Date()
+  if (!throttle.attempt("anilist", now)) {
+    logOnce("local throttle blocked a bulk request")
+    return { ok: false, busy: true, message: "AniList is busy, try again in a minute." }
+  }
+
+  const payload = JSON.stringify({ query, variables })
+
+  const attempt = async (retry: boolean): Promise<AniListRawOutcome> => {
+    try {
+      const response = await safeFetch(ENDPOINT, {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: payload,
+        timeoutMs: deps.timeoutMs ?? 20_000,
+        maxBytes: 2 * 1024 * 1024,
+        readBody: true,
+        transport: deps.transport,
+        resolver: deps.resolver,
+      })
+      if (response.status === 429) {
+        const retryAfter = Number(response.headers.get("retry-after") ?? "0")
+        if (!retry && retryAfter > 0 && retryAfter <= 5) {
+          await new Promise((resolve) => setTimeout(resolve, retryAfter * 1000))
+          return attempt(true)
+        }
+        logOnce("rate limited by AniList (429) during a bulk request")
+        return { ok: false, busy: true, message: "AniList is busy, try again in a minute." }
+      }
+      if (response.status >= 500) {
+        logOnce(`AniList returned ${response.status} during a bulk request`)
+        return { ok: false, busy: true, message: "AniList is busy, try again in a minute." }
+      }
+      if (response.status !== 200) {
+        logOnce(`AniList returned ${response.status} during a bulk request`)
+        return { ok: false, busy: false, message: "AniList refused the request." }
+      }
+      let body: unknown
+      try {
+        body = JSON.parse(Buffer.from(response.body).toString("utf8"))
+      } catch {
+        logOnce("AniList sent something that is not JSON")
+        return { ok: false, busy: false, message: "AniList sent an unreadable answer." }
+      }
+      const data = (body as { data?: Record<string, unknown> })?.data
+      if (!data || typeof data !== "object") {
+        // AniList answers 200 with `errors` for a bad query. Treat it as a hard
+        // failure, never as "no records", so a sweep cannot quietly import zero.
+        const errors = (body as { errors?: { message?: string }[] })?.errors
+        logOnce(`AniList rejected the query: ${errors?.[0]?.message ?? "no data"}`)
+        return { ok: false, busy: false, message: "AniList rejected the query." }
+      }
+      return { ok: true, data }
+    } catch (error) {
+      const message = error instanceof SafeFetchError ? `safe fetch refused: ${error.code}` : "network error"
+      logOnce(`AniList bulk request failed: ${message}`, error)
       return { ok: false, busy: true, message: "AniList is busy, try again in a minute." }
     }
   }

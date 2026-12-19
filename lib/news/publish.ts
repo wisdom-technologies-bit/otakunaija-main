@@ -181,7 +181,7 @@ export async function publishIngestRow(row: IngestRow, deps: PublishDeps): Promi
        * database just to load it.
        */
       const { listEntityNamesForMatching, rewriteMentions } = await import("@/lib/entities/queries")
-      const candidates = await listEntityNamesForMatching(800)
+      const candidates = await listEntityNamesForMatching()
       if (candidates.length > 0) {
         const mentions = detectMentions(`${article.title}\n\n${article.content}`, candidates)
         if (mentions.length > 0 && (await rewriteMentions("post", created.id, mentions))) {

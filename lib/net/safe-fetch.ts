@@ -21,9 +21,11 @@
  *      the check and the connect, so rebinding has nothing to rebind. The Host
  *      header and the TLS servername stay the original hostname.
  *   4. Redirects are manual: at most three hops, each re-entering steps 1 and 2.
- *   5. The body is streamed with a hard byte cap and one total timeout. No
- *      cookies, no credentials, and no caller headers are forwarded: the only
- *      headers on the wire are the ones passed in `headers`.
+ *   5. The response body is streamed with a hard byte cap and one total
+ *      timeout. No cookies, no credentials, and no caller headers are
+ *      forwarded: the only headers on the wire are the ones passed in
+ *      `headers`. A REQUEST body (POST/PUT/PATCH only) is dropped on a
+ *      redirect and never replayed to a host the caller did not name.
  *
  * Nothing here knows what the body means. Callers decide that.
  */
@@ -76,6 +78,11 @@ export type PinnedRequest = {
   url: URL
   method: string
   headers: Record<string, string>
+  /**
+   * The request body, when the method carries one. Only ever a body the CALLER
+   * built (a GraphQL query, a form); this module never derives it from the URL.
+   */
+  body?: string | Uint8Array
   /** The checked address the socket must connect to. */
   address: string
   family: number
@@ -101,6 +108,12 @@ export type SafeFetchOptions = {
   maxRedirects?: number
   /** false for a status-only request: the body is discarded, never buffered. */
   readBody?: boolean
+  /**
+   * A request body for POST, PUT or PATCH. Ignored for GET and HEAD, and
+   * dropped on a redirect: a body is never replayed to a host the caller did
+   * not name, because that is how a POST becomes a request forgery.
+   */
+  body?: string | Uint8Array
   resolver?: DnsResolver
   transport?: SafeFetchTransport
   signal?: AbortSignal
@@ -418,7 +431,7 @@ function pinnedLookup(address: string, family: number) {
   }
 }
 
-const defaultTransport: SafeFetchTransport = async ({ url, method, headers, address, family, signal }) => {
+const defaultTransport: SafeFetchTransport = async ({ url, method, headers, body, address, family, signal }) => {
   const host = normaliseHost(url.hostname)
   const connect: Record<string, unknown> = { lookup: pinnedLookup(address, family) }
   // TLS still checks the certificate against the hostname, not the IP.
@@ -429,6 +442,7 @@ const defaultTransport: SafeFetchTransport = async ({ url, method, headers, addr
     const response = await undiciRequest(url, {
       method,
       headers,
+      body,
       dispatcher: agent,
       signal,
     })
@@ -557,6 +571,11 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
     else options.signal.addEventListener("abort", forwardAbort, { once: true })
   }
 
+  // A body belongs to POST, PUT and PATCH. GET and HEAD carry none, so a body
+  // handed to them is ignored rather than smuggled onto the wire.
+  let currentMethod = method
+  let currentBody = method === "GET" || method === "HEAD" ? undefined : options.body
+
   try {
     const first = checkFetchUrl(rawUrl, { allowPrivate })
     if ("error" in first) throw new SafeFetchError(first.error)
@@ -574,8 +593,9 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
         response = await abortable(
           transport({
             url: current,
-            method,
+            method: currentMethod,
             headers,
+            body: currentBody,
             address: pinned.address,
             family: pinned.family,
             signal: controller.signal,
@@ -602,6 +622,10 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
           const checked = checkFetchUrl(next.toString(), { allowPrivate })
           if ("error" in checked) throw new SafeFetchError(checked.error)
           current = checked.url
+          // The body and the method are NOT carried across a redirect: a body
+          // replayed to a host the caller never named is a request forgery.
+          currentMethod = "GET"
+          currentBody = undefined
           continue
         }
 

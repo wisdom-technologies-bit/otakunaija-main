@@ -163,7 +163,7 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   const entityLinker = isContributorPost
     ? undefined
     : createEntityLinker(
-        (await listEntityNamesForMatching(800)).map((entity) => ({
+        (await listEntityNamesForMatching()).map((entity) => ({
           id: entity.id,
           type: entity.type,
           slug: entity.slug,
