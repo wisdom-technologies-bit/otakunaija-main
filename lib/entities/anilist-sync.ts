@@ -314,7 +314,13 @@ export async function upsertAniListRecord(record: SyncRecord): Promise<WriteResu
       DO UPDATE SET
         name = EXCLUDED.name,
         native_name = EXCLUDED.native_name,
-        aliases = EXCLUDED.aliases,
+        -- Union, not replace: AniList's list is canonical but a contributor may
+        -- have added a spelling it does not carry, and that must survive a sync.
+        aliases = (
+          SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}')
+            FROM unnest(entities.aliases || EXCLUDED.aliases) AS alias
+           WHERE alias IS NOT NULL AND alias <> ''
+        ),
         summary = COALESCE(entities.summary, EXCLUDED.summary),
         body_md = COALESCE(entities.body_md, EXCLUDED.body_md),
         facts = entities.facts || EXCLUDED.facts,
