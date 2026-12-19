@@ -228,6 +228,26 @@ function recordFor(overrides: Partial<SyncRecord> = {}): SyncRecord {
   }
 }
 
+describe("short titles", () => {
+  it("makes the part before the colon an alias, unless it is a release marker", () => {
+    const series = recordFromMedia("anime", {
+      id: 101922,
+      title: { english: "Demon Slayer: Kimetsu no Yaiba", romaji: "Kimetsu no Yaiba" },
+      format: "TV",
+      seasonYear: 2019,
+    })
+    expect(series?.aliases).toContain("Demon Slayer")
+
+    // The movie must not start answering to the series' name.
+    const movie = recordFromMedia("anime", {
+      id: 104578,
+      title: { english: "Attack on Titan: The Movie", romaji: "Shingeki no Kyojin Movie" },
+      format: "MOVIE",
+    })
+    expect(movie?.aliases).not.toContain("Attack on Titan")
+  })
+})
+
 describe("covers", () => {
   it("takes the portrait for a character and a person, and none for a studio", () => {
     const character = recordFromCharacter({
