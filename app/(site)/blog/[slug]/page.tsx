@@ -37,7 +37,8 @@ import { MentionedList } from "@/components/studio/render/mentioned-list"
 import { cloudinaryBlurUrl, mediaAssetForUrl } from "@/lib/studio/media-assets"
 import { normalizeStoredDoc } from "@/lib/studio/normalize"
 import { mentionedEntityIds } from "@/lib/studio/mentions"
-import { entityLinkMap, entitiesForPost, relatedPostsByEntity } from "@/lib/entities/queries"
+import { entityLinkMap, entitiesForPost, listEntityNamesForMatching, relatedPostsByEntity } from "@/lib/entities/queries"
+import { createEntityLinker } from "@/lib/entities/autolink"
 import { getRelatedPostsByTags, getSimilarPosts, mergeRelated } from "@/lib/related"
 import { ENTITY_TYPE_LABELS } from "@/lib/entities/types"
 import MentionCardsLazy from "@/components/topics/mention-cards-lazy"
@@ -153,6 +154,22 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
   // The module and the related list read the published rows, not the document,
   // so both are one query each and neither can disagree with the links above.
   const mentioned = await entitiesForPost(post.id)
+  /*
+    Entity links for the body. Built once per request and handed to every chunk,
+    so an entity is linked at its first mention only. Contributor posts are
+    excluded: they render through the sanitising pipeline, and this plugin
+    rewrites the tree.
+  */
+  const entityLinker = isContributorPost
+    ? undefined
+    : createEntityLinker(
+        (await listEntityNamesForMatching(800)).map((entity) => ({
+          id: entity.id,
+          type: entity.type,
+          slug: entity.slug,
+          terms: entity.terms,
+        })),
+      )
   const relatedBySubject = await relatedPostsByEntity(post.id, 3)
   const studioHeadings = studioDoc ? extractHeadings(studioDoc) : []
   // Part 2.4: one plan per render, on the server, so the HTML already contains
@@ -487,7 +504,7 @@ export default async function PostPage({ params }: { params: Promise<{ slug: str
                       {isContributorPost ? (
                         <ContributorMarkdown markdown={paragraph} />
                       ) : (
-                        <LegacyPostMarkdown markdown={paragraph} />
+                        <LegacyPostMarkdown markdown={paragraph} entityLinker={entityLinker} />
                       )}
 
                       <InlineMediaBlock items={inlineMedia.get(index + 1) ?? []} />

@@ -233,20 +233,21 @@ const _entityNames = unstable_cache(
   async (
     limit: number,
     contributorId: number | null,
-  ): Promise<{ id: number; type: EntityType; name: string; terms: string[]; status: string }[]> => {
+  ): Promise<{ id: number; type: EntityType; name: string; slug: string; terms: string[]; status: string }[]> => {
     const rows = (await sql`
-      SELECT id, type, name, native_name, aliases, status
+      SELECT id, type, name, slug, native_name, aliases, status
         FROM entities
        WHERE status = 'active'
           OR (status = 'pending' AND ${contributorId}::bigint IS NOT NULL
               AND created_by_type = 'contributor' AND created_by = ${contributorId?.toString() ?? null})
        ORDER BY updated_at DESC
        LIMIT ${Math.min(Math.max(limit, 1), 2000)}::int
-    `) as { id: number; type: string; name: string; native_name: string | null; aliases: string[] | null; status: string }[]
+    `) as { id: number; type: string; name: string; slug: string; native_name: string | null; aliases: string[] | null; status: string }[]
     return rows.map((row) => ({
       id: Number(row.id),
       type: row.type as EntityType,
       name: row.name,
+      slug: String(row.slug),
       terms: [row.name, row.native_name ?? "", ...(row.aliases ?? [])].map((term) => term.trim()).filter(Boolean),
       status: String(row.status),
     }))
@@ -258,7 +259,7 @@ const _entityNames = unstable_cache(
 export async function listEntityNamesForMatching(
   limit = 500,
   contributorId: number | null = null,
-): Promise<{ id: number; type: EntityType; name: string; terms: string[]; status: string }[]> {
+): Promise<{ id: number; type: EntityType; name: string; slug: string; terms: string[]; status: string }[]> {
   if (!(await entitiesAvailable())) return []
   try {
     return await _entityNames(limit, contributorId)
